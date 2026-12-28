@@ -14,7 +14,7 @@ distribution. Playback only loads assets and builds a separate engine cache.
 The standard `4.26` model can be installed alongside this profile.
 
 ```python
-output = interpolate(rgb, model="4.26-scale8", backend="tensorrt", factor=2)
+output = interpolate(rgb, model="4.26-scale8", backend="tensorrt-cu13", factor=2)
 ```
 
 Install the corresponding local `rife-superboost-model-426-scale8` wheel,

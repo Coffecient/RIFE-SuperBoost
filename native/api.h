@@ -31,6 +31,18 @@ RSB_API int rsbRunFrames(void* handle, uint64_t left_id, uint64_t right_id, int 
     float timestep, int bytes, const void* const* left, const int64_t* left_strides,
     const void* const* right, const int64_t* right_strides,
     void* const* output, const int64_t* output_strides) noexcept;
+// Return (A,B) at t=0.5 and, when possible, queue (B,C) at the same time.
+// IDs are source, source+1 and source+2. No host plane is retained on return.
+// With a null next frame, accept a concurrent offer only while computing (A,B).
+RSB_API int rsbRunAhead(void* handle, uint64_t source, int bytes,
+    const void* const* left, const int64_t* left_strides,
+    const void* const* right, const int64_t* right_strides,
+    const void* const* next, const int64_t* next_strides,
+    void* const* output, const int64_t* output_strides) noexcept;
+// Optional, non-queuing producer: ignore frames outside the current opportunity.
+// As for all calls, the caller keeps the handle alive until the call returns.
+RSB_API int rsbOfferFrame(void* handle, uint64_t id, int bytes,
+    const void* const* planes, const int64_t* strides) noexcept;
 // Invalidate content IDs after outstanding work finishes; retain allocations.
 RSB_API int rsbReset(void* handle) noexcept;
 // json/capacity: caller-owned UTF-8 counters and actual cache allocation.

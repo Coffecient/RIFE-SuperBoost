@@ -12,7 +12,7 @@ readme = "README.md"
 dependencies = ["VapourSynth>=72"]
 
 [project.optional-dependencies]
-tensorrt = ["rife-superboost-tensorrt==0.1.0.dev9"]
+tensorrt-cu13 = ["rife-superboost-tensorrt-cu13==0.1.0.dev9"]
 model-425 = ["rife-superboost-model-425==0.1.0.dev9"]
 model-425-lite = ["rife-superboost-model-425-lite==0.1.0.dev9"]
 model-426 = ["rife-superboost-model-426==0.1.0.dev9"]

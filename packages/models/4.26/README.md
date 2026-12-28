@@ -11,7 +11,7 @@ Explicit constant Casts in the prepared FP16 graph select mixed arithmetic;
 no separate FP16 weight copy is distributed. Full graphs are development assets. The installed
 assets are never optimized, split or rewritten by the playback runtime.
 
-Select with `interpolate(rgb, model="4.26", backend="tensorrt")`.
+Select with `interpolate(rgb, model="4.26", backend="tensorrt-cu13")`.
 Requires the core, a working VapourSynth environment, and a separately installed
 backend. Official right/bottom zero padding uses alignment 128; no added clamp
 or color conversion. FP16 perceptual equivalence is not claimed.

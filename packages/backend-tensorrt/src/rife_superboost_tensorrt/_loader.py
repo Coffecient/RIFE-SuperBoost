@@ -155,8 +155,8 @@ class Native:
         self.check_conflicts()
         d = self.dll
         d.rsbAbi.argtypes = []; d.rsbAbi.restype = C.c_int
-        if d.rsbAbi() != 3:
-            raise VersionConflictError(f"Unsupported RIFE-SuperBoost C ABI {d.rsbAbi()}; expected 3: {self.binary}")
+        if d.rsbAbi() != 4:
+            raise VersionConflictError(f"Unsupported RIFE-SuperBoost C ABI {d.rsbAbi()}; expected 4: {self.binary}")
         d.rsbError.argtypes = []; d.rsbError.restype = C.c_char_p
         d.rsbDevice.argtypes = [C.c_int, C.c_void_p, C.c_size_t]; d.rsbDevice.restype = C.c_int
         d.rsbCreateV2.argtypes = [C.c_wchar_p, C.c_wchar_p, C.c_wchar_p, C.c_int, C.c_int,
@@ -168,10 +168,15 @@ class Native:
         d.rsbRunFrames.argtypes = [C.c_void_p, C.c_uint64, C.c_uint64, C.c_int, C.c_int, C.c_float, C.c_int,
                                    pointers, strides, pointers, strides, pointers, strides]
         d.rsbRunFrames.restype = C.c_int
+        d.rsbRunAhead.argtypes = [C.c_void_p, C.c_uint64, C.c_int, pointers, strides, pointers, strides,
+                                  pointers, strides, pointers, strides]
+        d.rsbRunAhead.restype = C.c_int
+        d.rsbOfferFrame.argtypes = [C.c_void_p, C.c_uint64, C.c_int, pointers, strides]
+        d.rsbOfferFrame.restype = C.c_int
         d.rsbReset.argtypes = [C.c_void_p]; d.rsbReset.restype = C.c_int
         d.rsbStats.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t]; d.rsbStats.restype = C.c_int
         d.rsbDestroy.argtypes = [C.c_void_p]; d.rsbDestroy.restype = C.c_int
-        self.identity = {"abi": 3, "runtime_sha256": file_digest(self.binary), "builder_sha256": file_digest(self.builder),
+        self.identity = {"abi": 4, "runtime_sha256": file_digest(self.binary), "builder_sha256": file_digest(self.builder),
                          "nvidia_version": list(EXPECTED_VERSION),
                          "nvidia_sha256": {name: file_digest(self.runtime_dir / name) for name in ("nvinfer_10.dll", "nvonnxparser_10.dll")}}
 

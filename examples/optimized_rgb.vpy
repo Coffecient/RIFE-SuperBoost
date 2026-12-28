@@ -12,8 +12,9 @@ backend = TensorRT(
     # NVIDIA libraries and a writable per-user engine cache are located automatically.
     encoding_cache=True,  # Consume pre-exported encoder/synthesis assets.
     frame_cache_mib=256,  # RGB/feature slots only; excludes engines/workspace/staging.
-    cache_slots=4,  # Additional hard slot cap; at least two must fit the byte budget.
-    cuda_graph=False,  # Optional fixed-address synthesis capture.
+    cache_slots=3,  # A,B,C share B. Two slots fall back to synchronous execution.
+    cuda_graph=True,  # Capture stable cache-slot bindings.
+    lookahead=True,  # One extra midpoint, only when VS has supplied the next input.
     precision="fp16",  # Half convolutions, protected FP32 accumulation/geometry.
 )
 interpolate(rgb, model=model, backend=backend, factor=2, skip_prop=None).set_output()

@@ -2,7 +2,7 @@
 """Private backend ABI independent of VS, CUDA, and TensorRT Python types."""
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -41,4 +41,20 @@ class Session(Protocol):
 
     def close(self) -> None:
         """Release native state after all requests finish; safe to call repeatedly."""
+        ...
+
+
+@runtime_checkable
+class LookaheadSession(Session, Protocol):
+    """Optional 2x extension. All views remain borrowed only for the duration of their call."""
+
+    lookahead: bool
+
+    def run_ahead(self, left: FrameView, right: FrameView, output: FrameView,
+                  following: FrameView | None, source: int) -> None:
+        """Return (source, source+1) at t=0.5; optionally queue the following midpoint."""
+        ...
+
+    def offer_frame(self, source: int, frame: FrameView) -> None:
+        """Offer a newly ready source concurrently with run_ahead. Ignore stale offers."""
         ...

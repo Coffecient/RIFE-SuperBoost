@@ -18,20 +18,21 @@ from ._loader import load_native, resolve_runtime
 from ._progress import BuildFeedback
 
 
-def _destroy(native, handle, lock) -> None:
+def _destroy(native, handle, lock, offer_lock) -> None:
     """Finalize one worker after requests release their owning session.
 
     Args:
         native: Strongly held DLL owner.
         handle: Opaque live C ABI worker pointer.
         lock: Per-session lock also used by explicit close and execution.
+        offer_lock: Separate lifetime guard for concurrent upstream offers.
     """
-    with lock:
+    with lock, offer_lock:
         native.dll.rsbDestroy(handle)
 
 
 class TensorRTSession:
-    """Node-owned full/split contexts, one stream and bounded frame/staging buffers."""
+    """One compute stream per node, with optional one-pair transfer overlap."""
 
     def __init__(self, native, engines: dict, model: Model, width: int, height: int,
                  config: "TensorRT", diagnostics: dict) -> None:
@@ -48,6 +49,7 @@ class TensorRTSession:
         self.diagnostics = diagnostics
         self.reuse_encoding = config.encoding_cache
         self.lock = threading.RLock()
+        self.offer_lock = threading.Lock()
         handle = C.c_void_p()
         native.check(native.dll.rsbCreateV2(str(engines.get("full", engines.get("synthesis"))),
                      str(engines["encoder"]) if "encoder" in engines else None,
@@ -55,7 +57,9 @@ class TensorRTSession:
                      width, height, model.alignment, model.encoding_channels, config.device,
                      config.frame_cache_mib * 1024 * 1024, config.cache_slots, config.cuda_graph, C.byref(handle)))
         self.handle = handle
-        self.finalizer = weakref.finalize(self, _destroy, native, handle, self.lock)
+        self.finalizer = weakref.finalize(self, _destroy, native, handle, self.lock, self.offer_lock)
+        self.lookahead = config.lookahead and self.reuse_encoding and self.statistics()["slots"] >= 3
+        self.diagnostics["lookahead"] = self.lookahead
 
     def run(self, left: FrameView, right: FrameView, output: FrameView, timestep: float,
             *, frame_ids: tuple[int, int] | None = None, enabled: bool = True) -> None:
@@ -70,7 +74,26 @@ class TensorRTSession:
                 Call reset() before IDs refer to changed content.
             enabled: False copies the left frame on CPU, preserving the GPU cache.
         """
-        frames = (left, right, output)
+        self._run(left, right, output, timestep, frame_ids, enabled, False, None)
+
+    def run_ahead(self, left: FrameView, right: FrameView, output: FrameView,
+                  following: FrameView | None, source: int) -> None:
+        """Deliver the current midpoint. Accept the next input now or during computation."""
+        self._run(left, right, output, 0.5, (source, source + 1), True, self.lookahead, following)
+
+    def offer_frame(self, source: int, frame: FrameView) -> None:
+        """Offer a ready VS frame without waiting on the consumer's session lock."""
+        if not self.lookahead or (frame.width, frame.height) != (self.width, self.height):
+            return
+        with self.offer_lock:
+            if self.finalizer.alive:
+                self.native.check(self.native.dll.rsbOfferFrame(
+                    self.handle, source, frame.sample_bytes,
+                    (C.c_void_p * 3)(*frame.planes), (C.c_int64 * 3)(*frame.strides)))
+
+    def _run(self, left: FrameView, right: FrameView, output: FrameView, timestep: float,
+             frame_ids: tuple[int, int] | None, enabled: bool, ahead: bool, following: FrameView | None) -> None:
+        frames = (left, right, output) if following is None else (left, right, output, following)
         if type(enabled) is not bool:
             raise InferenceError("enabled must be a per-request boolean")
         if any((f.width, f.height, f.sample_bytes) != (self.width, self.height, left.sample_bytes) for f in frames) or left.sample_bytes not in (2, 4):
@@ -86,6 +109,11 @@ class TensorRTSession:
         with self.lock:
             if not self.finalizer.alive:
                 raise InferenceError("TensorRT session is closed")
+            if ahead:
+                self.native.check(self.native.dll.rsbRunAhead(
+                    self.handle, ids[0], left.sample_bytes, pointers[0], strides[0], pointers[1], strides[1],
+                    pointers[3] if following else None, strides[3] if following else None, pointers[2], strides[2]))
+                return
             self.native.check(self.native.dll.rsbRunFrames(self.handle, *ids, frame_ids is not None, enabled, timestep, left.sample_bytes,
                               pointers[0], strides[0], pointers[1], strides[1], pointers[2], strides[2]))
 
@@ -135,6 +163,8 @@ class TensorRT:
         fused: Use supplied TensorRT fusion assets when the model package has them.
         io_precision: auto preserves RGBH/RGBS source precision; explicit fp16/fp32
             selects prepared storage. RGBS is not implicitly rounded to RGBH.
+        lookahead: During sequential 2x VS playback, pipeline at most one extra
+            midpoint when the next input is ready and three cached slots fit.
 
     Both policies disable TF32. Geometry remains FP32; prepared fused layouts
     retain RGBH/RGBS source storage and the encoder's actual output precision.
@@ -153,6 +183,7 @@ class TensorRT:
     build_feedback: str = "console"
     fused: bool = True
     io_precision: str = "auto"
+    lookahead: bool = True
     _input_bytes: int = field(default=4, repr=False)
 
     def for_input(self, sample_bytes: int) -> "TensorRT":
@@ -170,7 +201,7 @@ class TensorRT:
                 "default_precision": "fp16", "geometry": "fp32", "graph_io_storage": ["fp16", "fp32"],
                 "prepared_fusions": True, "direct_cache_binding": True, "build_feedback": ["console", "log"],
                 "formats": ["RGBH", "RGBS"], "request_skip": True, "encoding_cache": True,
-                "cuda_graph": True, "color_conversion": False}
+                "cuda_graph": True, "lookahead": True, "color_conversion": False}
 
     def create_session(self, model: Model, width: int, height: int) -> TensorRTSession:
         """Create a real native session from an already prepared graph.
@@ -193,8 +224,8 @@ class TensorRT:
         if self.build_feedback not in ("window", "console", "log"):
             raise RifeError("build_feedback must be 'console' or 'log'")
         model.verify()
-        if any(type(v) is not bool for v in (self.encoding_cache, self.cuda_graph, self.fused)):
-            raise RifeError("encoding_cache, cuda_graph and fused must be booleans")
+        if any(type(v) is not bool for v in (self.encoding_cache, self.cuda_graph, self.fused, self.lookahead)):
+            raise RifeError("encoding_cache, cuda_graph, fused and lookahead must be booleans")
         if self.io_precision not in ("auto", "fp16", "fp32"):
             raise RifeError("io_precision must be auto, fp16 or fp32")
         if type(self.frame_cache_mib) is not int or not 1 <= self.frame_cache_mib <= 4096:
@@ -225,13 +256,14 @@ class TensorRT:
         native = load_native(runtime_dir)
         header = f"Model: {model.model_id} | {width}x{height} | {model.precision}"
         with BuildFeedback(native, cache_dir, header, self.build_feedback != "log", False) as progress:
-            engines, reports = {}, {}
+            engines: dict[str, Path] = {}
+            reports: dict[str, dict[str, object]] = {}
             roles = ("encoder", "synthesis") if split else ("full",)
             for index, role in enumerate(roles, 1):
                 progress.set_stage(index, len(roles))
                 engines[role], reports[role] = ensure_engine(native, model, width, height, self.device, self.workspace_mib,
                                                             cache_dir, float(self.build_timeout), role, self.build_feedback, progress)
-            diagnostics = dict(reports.get("full", reports.get("synthesis")))
+            diagnostics: dict[str, object] = dict(reports["synthesis" if split else "full"])
             diagnostics.update(engines=reports, encoding_cache=split and self.encoding_cache,
                                execution_layout="split" if split else "full", cuda_graph=self.cuda_graph,
                                variant_id=model.variant_id, weight_family=model.weight_family, quantization=model.quantization)

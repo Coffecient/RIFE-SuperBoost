@@ -4,7 +4,7 @@ VapourSynth RIFE interpolation with optional backends and individually installed
 models. An existing working VapourSynth environment is required.
 
 ```console
-python -m pip install --find-links dist --extra-index-url https://pypi.nvidia.com "RIFE-SuperBoost[tensorrt,model-425]==0.1.0.dev9"
+python -m pip install --find-links dist --extra-index-url https://pypi.nvidia.com "RIFE-SuperBoost[tensorrt-cu13,model-425]==0.1.0.dev9"
 ```
 
 This development snapshot is built locally; it has not been uploaded to PyPI.
@@ -14,9 +14,18 @@ Use the corresponding local wheels until a release is published.
 from rife_superboost import interpolate
 
 # rgb is an existing constant-format VapourSynth RGBH or RGBS VideoNode.
-output = interpolate(rgb, model="4.25", backend="tensorrt", factor=2)
+output = interpolate(rgb, model="4.25", backend="tensorrt-cu13", factor=2)
 output.set_output()
 ```
+
+The `tensorrt-cu13` extra installs `rife-superboost-tensorrt-cu13`.
+Use `rife_superboost.capabilities()["backends"]` to list
+registered names. Scripts must select a backend explicitly.
+
+For 2× playback, compatible sessions can reuse a future input that VapourSynth
+has already requested. No third input is required to return a midpoint.
+See the TensorRT backend's buffered playback settings for the cache budget,
+optional CUDA Graph capture and the `lookahead=False` opt-out.
 
 The core requires `VapourSynth>=72`, uses its public VideoNode API, and does not
 load GPU libraries during import. There is no `vs` extra. Model extras are
