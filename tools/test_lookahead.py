@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Run from the repo root with unittest; set RSB_TEST_GPU=1 for the staged TensorRT build."""
 import ctypes as C
+import gc
 import os
 from pathlib import Path
 import struct
@@ -18,6 +19,7 @@ from rife_superboost.api import _frame_view, _ReadyFrames
 from rife_superboost.errors import InferenceError
 from rife_superboost_model_425 import get_model
 from rife_superboost_tensorrt import TensorRT
+from rife_superboost_tensorrt.synthfilter import Playback
 
 
 def clip(fmt=vs.RGBH, seen=None):
@@ -68,6 +70,9 @@ class Recorder:
     def close(self):
         pass
 
+    def reset(self):
+        self.calls.clear()
+
 
 class SchedulingTests(unittest.TestCase):
     def setUp(self):
@@ -90,6 +95,38 @@ class SchedulingTests(unittest.TestCase):
         for i in range(5, 10):
             ready.observe(i, f)
         self.assertIsNone(ready.watch(4))
+
+    def test_ordinary_originals_do_not_wait_for_the_decoder(self):
+        seen, session = [], Recorder()
+        node = interpolate(clip(seen=seen), backend=session)
+        self.assertEqual(node.get_frame(0).props["Index"], 0)
+        self.assertEqual(seen, [0])
+        self.assertEqual(session.calls, [])
+
+    def test_synthfilter_flush_cancels_only_the_old_graph(self):
+        source = clip()
+
+        def tag(n, f):
+            if n == 2:  # Placeholder returned by a flushing decoder.
+                return f
+            tagged = f.copy()
+            tagged.props["AVSF_SourceFrameNb"] = n
+            return tagged
+
+        player, session = Playback(), Recorder()
+        tagged = vs.core.std.ModifyFrame(source, source, tag)
+        with patch("rife_superboost_tensorrt.synthfilter._prepare", return_value=session) as prepare:
+            node = player.interpolate(tagged, backend=TensorRT(), model="test", source_tagged=True)
+            node.get_frame(0)
+            node.get_frame(3)  # Right input is a dummy.
+            node.get_frame(7)  # A queued pair no longer destined for display.
+            self.assertEqual(session.calls, [(0, 0.5, True, False)])
+            del node
+            gc.collect()
+            node = player.interpolate(tagged, backend=TensorRT(), model="test", source_tagged=True)
+            node.get_frame(7)
+            self.assertEqual(session.calls, [(3, 0.5, True, False)])
+            prepare.assert_called_once()
 
     def test_no_extra_source_dependency_and_skip_boundaries(self):
         seen, session = [], Recorder()
@@ -211,6 +248,46 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(session.statistics()["prefetched"], 0)
         session.close()
         session.offer_frame(2, _frame_view(c))  # late observer during teardown
+
+    def test_player_preroll_and_seek_with_reused_frame_numbers(self):
+        config = self.config(cache_slots=3, cuda_graph=True)
+        probe, player = Playback(), Playback()
+        with patch("rife_superboost_tensorrt.synthfilter.resolve_model", return_value=self.model) as resolve:
+            probe.prime(config, "4.25", 194, 114, 2)
+            worker = probe._worker
+            self.addCleanup(worker.close)
+            self.assertEqual(worker.statistics()["synthesis_graphs"], 3)
+            seen = []
+            src = clip(seen=seen)
+            node = player.interpolate(src, backend=config, model="4.25")
+            self.assertIs(player._worker, worker)
+            self.assertIsNone(probe._worker)
+            self.assertEqual(seen, [])  # No decoder pull while the script is loading.
+            warm = worker.statistics()["requests"]
+            self.assertEqual(node.get_frame(0).props["Index"], 0)
+            self.assertEqual(set(seen), {0, 1})
+            self.assertEqual(worker.statistics()["requests"], warm + 1)
+            midpoint = pixels(node.get_frame(1))
+            self.assertEqual(worker.statistics()["requests"], warm + 1)
+            del node
+            gc.collect()
+
+            reversed_src = src[::-1]
+            node = player.interpolate(reversed_src, backend=config, model="4.25")
+            self.assertIs(player._worker, worker)
+            self.assertEqual(node.get_frame(0).props["Index"], 15)
+            expected = interpolate(reversed_src, model=self.model, backend=config)
+            self.assertEqual(pixels(node.get_frame(1)), pixels(expected.get_frame(1)))
+            self.assertNotEqual(midpoint, pixels(node.get_frame(1)))
+            probe.prime(config, "4.25", 194, 114, 2)  # stop-time auxiliary evaluation
+            resolve.assert_called_once()
+
+            # An output still in use by a draining script cannot be recycled.
+            other = player.interpolate(src, backend=config, model="4.25")
+            self.assertIsNot(player._worker, worker)
+            self.addCleanup(player._worker.close)
+            self.assertEqual(pixels(other.get_frame(1)), midpoint)
+            self.assertEqual(pixels(node.get_frame(3)), pixels(expected.get_frame(3)))
 
 
 if __name__ == "__main__":

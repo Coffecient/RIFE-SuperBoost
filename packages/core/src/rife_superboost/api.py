@@ -100,6 +100,37 @@ def interpolate(
     Skip decisions are read at request time, never during graph construction.
     Single-frame clips and factor=1 do not load model or GPU dependencies.
     """
+    def create_session(width: int, height: int, sample_bytes: int) -> Session:
+        config = backend
+        if isinstance(config, str):
+            providers = entry_points(group="rife_superboost.backends")
+            matches = providers.select(name=config)
+            if not matches:
+                available = ", ".join(sorted(providers.names)) or "(none)"
+                raise BackendNotInstalledError(f"Unknown backend {config!r}. Available backends: {available}.")
+            if len(matches) > 1:
+                raise RifeError(f"Multiple providers registered the same backend name: {config!r}.")
+            provider, = matches
+            config = provider.load()()
+        if not callable(getattr(config, "create_session", None)):
+            raise TypeError("backend must name a provider or implement create_session(model, width, height)")
+        select_input = getattr(config, "for_input", None)
+        if callable(select_input):
+            config = select_input(sample_bytes)
+        return config.create_session(resolve_model(model), width, height)
+
+    return _interpolate(clip, factor, skip_prop, create_session)
+
+
+def _interpolate(
+    clip: vs.VideoNode,
+    factor: int,
+    skip_prop: str | None,
+    create_session: Callable[[int, int, int], Session],
+    *,
+    is_draining: Callable[[vs.VideoFrame], bool] | None = None,
+) -> vs.VideoNode:
+    """Build a fresh VS graph, acquiring the worker only after input validation."""
     # Validate arguments before loading GPU libraries or creating a VS core.
     try:
         import vapoursynth as vs
@@ -132,24 +163,7 @@ def interpolate(
         timeline = core.std.Interleave([clip] * factor)
         return core.std.AssumeFPS(timeline, fpsnum=rate.numerator, fpsden=rate.denominator)
 
-    if isinstance(backend, str):
-        providers = entry_points(group="rife_superboost.backends")
-        matches = providers.select(name=backend)
-        if not matches:
-            available = ", ".join(sorted(providers.names)) or "(none)"
-            raise BackendNotInstalledError(f"Unknown backend {backend!r}. Available backends: {available}.")
-        if len(matches) > 1:
-            raise RifeError(f"Multiple providers registered the same backend name: {backend!r}.")
-        provider, = matches
-        backend = provider.load()()
-    if not callable(getattr(backend, "create_session", None)):
-        raise TypeError("backend must name a provider or implement create_session(model, width, height)")
-    select_input = getattr(backend, "for_input", None)
-    if callable(select_input): # If the backend provides a for_input() method, use it to select the appropriate backend for the clip's format.
-        backend = select_input(clip.format.bytes_per_sample)
-
-    identity = resolve_model(model)
-    session: Session = backend.create_session(identity, clip.width, clip.height)
+    session = create_session(clip.width, clip.height, clip.format.bytes_per_sample)
     pipeline = session if (
         factor == 2 and clip.num_frames >= 3 and isinstance(session, LookaheadSession) and session.lookahead
     ) else None
@@ -163,13 +177,15 @@ def interpolate(
         """Produce one frame from per-request VS inputs and node-owned state.
 
         Args:
-            n: Output frame index; multiples of factor preserve source frames.
+            n: Source index for 2x midpoints, otherwise the output frame index.
             f: Current/next source frames supplied by the upstream VS graph.
         """
         nonlocal previous
-        source, phase = divmod(n, factor)
+        source, phase = (n, 1) if factor == 2 else divmod(n, factor)
         left, right = f
         if not phase or source + 1 >= clip.num_frames:
+            return left
+        if is_draining is not None and (is_draining(left) or is_draining(right)):
             return left
 
         enabled = True
@@ -199,11 +215,22 @@ def interpolate(
 
     try:
         if ready is not None:
-            clip = core.std.ModifyFrame(clip, clip, ready.observe)
+            def observe(n: int, f: vs.VideoFrame) -> vs.VideoFrame:
+                if is_draining is not None and is_draining(f):
+                    return f
+                return ready.observe(n, f)
+
+            clip = core.std.ModifyFrame(clip, clip, observe)
         following = clip[1:] + clip[-1]
-        timeline = core.std.Interleave([clip] * factor)
-        next_timeline = core.std.Interleave([following] * factor)
-        node = core.std.ModifyFrame(timeline, [timeline, next_timeline], generate)
+        if factor == 2:
+            # An original (notably output 0 on every seek) needs no later
+            # decoder sample and must not queue behind the GPU selector.
+            midpoints = core.std.ModifyFrame(clip, [clip, following], generate)
+            node = core.std.Interleave([clip, midpoints])
+        else:
+            timeline = core.std.Interleave([clip] * factor)
+            next_timeline = core.std.Interleave([following] * factor)
+            node = core.std.ModifyFrame(timeline, [timeline, next_timeline], generate)
         return core.std.AssumeFPS(node, fpsnum=rate.numerator, fpsden=rate.denominator)
     except Exception:
         session.close()

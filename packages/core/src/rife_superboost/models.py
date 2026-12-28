@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 import hashlib
 from importlib.metadata import entry_points
 import json
 from pathlib import Path
 import re
+from typing import Callable
 
 from .errors import ModelNotInstalledError, RifeError
 
@@ -147,6 +149,11 @@ class Model:
 
     def verify(self) -> None:
         """Require verified full or split assets; never download or rewrite a fallback."""
+        # All layouts in a bundle share one weights file. Hash each file once
+        # per verification, never cache a digest across calls or installations.
+        self._verify(cache(file_digest))
+
+    def _verify(self, digest_for: Callable[[Path], str]) -> None:
         if (self.alignment not in (64, 128) or self.purpose not in ("reference", "production") or
                 self.precision not in ("fp16", "fp32") or
                 not isinstance(self.variant_id, str) or not self.variant_id or
@@ -161,7 +168,7 @@ class Model:
             if (not isinstance(self.graph, Path) or not self.graph.is_absolute() or not self.graph.is_file() or
                     not isinstance(self.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.sha256)):
                 raise RifeError("Invalid full model graph path or SHA-256")
-            if file_digest(self.graph) != self.sha256:
+            if digest_for(self.graph) != self.sha256:
                 raise RifeError(f"Model SHA-256 mismatch: {self.graph}")
         elif self.encoder is None or self.synthesis is None:
             raise RifeError("A model requires a full graph or both prepared split graphs")
@@ -170,7 +177,7 @@ class Model:
         seen = set()
         for path, digest in self.external_data:
             if (not isinstance(path, Path) or not path.is_absolute() or not path.is_file() or path in seen or
-                    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or file_digest(path) != digest):
+                    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or digest_for(path) != digest):
                 raise RifeError(f"Invalid external model data or SHA-256 mismatch: {path}")
             seen.add(path)
         if any(v is not None for v in (self.encoder, self.synthesis, self.encoder_sha256, self.synthesis_sha256)):
@@ -180,7 +187,7 @@ class Model:
             for role in ("encoder", "synthesis"):
                 path, digest = self.asset(role)
                 if (not isinstance(path, Path) or not path.is_absolute() or not path.is_file() or
-                        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or file_digest(path) != digest):
+                        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or digest_for(path) != digest):
                     raise RifeError(f"Invalid prepared {role} graph or SHA-256 mismatch: {path}")
         if self.fp16 is not None:
             if (not isinstance(self.fp16, Model) or self.precision != "fp32" or self.fp16.precision != "fp16" or
@@ -189,7 +196,7 @@ class Model:
                     (self.fp16.variant_id, self.fp16.weight_family, self.fp16.quantization, self.fp16.validated_backends) !=
                     (self.variant_id, self.weight_family, self.quantization, self.validated_backends)):
                 raise RifeError("Prepared precision variants must share one model profile")
-            self.fp16.verify()
+            self.fp16._verify(digest_for)
         identities = set()
         for variant in self.backend_variants:
             if (not isinstance(variant, Model) or variant.execution != "trt-fused-v1" or variant.backend_variants or
@@ -202,7 +209,7 @@ class Model:
             if key in identities:
                 raise RifeError("Duplicate prepared backend layout")
             identities.add(key)
-            variant.verify()
+            variant._verify(digest_for)
 
     def for_backend(self, precision: str, io_precision: str) -> Model:
         """Args:

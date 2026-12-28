@@ -47,6 +47,26 @@ work done for a prediction even if later discarded. `last_gpu_ms` is not
 end-to-end playback latency. Rebuild the native runtime and install matching
 core and backend packages together (private ABI 4).
 
+#### SynthFilter script reloads
+
+SynthFilter re-evaluates its VPY on seek and restarts source IDs at zero.
+Keep a `rife_superboost_tensorrt.synthfilter.Playback` instance in each
+VSScript's globals across evaluations. During auxiliary format negotiation,
+call `player.prime(backend, model, width, height, sample_bytes)` with the
+post-resize RGB dimensions and sample width. This warms the worker on blank
+frames before playback. The main script takes that worker once; there is
+no process-wide pool keeping GPU allocations alive after the scripts close.
+
+On each main evaluation, drop references to the old output (including
+`vs.clear_output(0)` if present), then call
+`player.interpolate(rgb, backend=backend, model=model, source_tagged=tagged)`.
+Set `tagged` only if the real source carries `AVSF_SourceFrameNb` and the
+conversion preserves it. Untagged placeholders then signal a flush, not new
+work. A fresh graph discards the old prediction and frame identities while
+reusing compatible contexts and CUDA graphs. Only this adapter holds the
+first 2× original until its midpoint is ready; it does not change timestamps
+or request frame 1 synchronously while the decoder is loading the script.
+
 Cold builds display an independent native progress window by default, including
 actual TensorRT phases, elapsed time and the log path. Closing this window does
 not cancel the host. Valid cache hits open no window. Use
