@@ -28,7 +28,7 @@ class PreparedBuild(build_py):
         for name, key in (("rsb_runtime.dll", "runtime_sha256"), ("rsb_builder.exe", "builder_sha256"), ("rsb_progress.exe", "progress_sha256")):
             if hashlib.sha256((folder / name).read_bytes()).hexdigest() != info[key]:
                 raise RuntimeError("Staged native binary does not match build-info.json: " + name)
-        for name in ("CUDA-EULA.txt", "CUDA-LICENSE.txt", "NOTICE.txt"):
+        for name in ("CLI11-LICENSE.txt", "CUDA-EULA.txt", "CUDA-LICENSE.txt", "NOTICE.txt"):
             if not (folder.parent / "licenses" / name).is_file():
                 raise RuntimeError("Missing native redistribution notice: " + name)
         super().run()

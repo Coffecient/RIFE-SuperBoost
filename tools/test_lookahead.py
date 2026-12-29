@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Run from the repo root with unittest; set RSB_TEST_GPU=1 for the staged TensorRT build."""
 import ctypes as C
+from dataclasses import replace
 import gc
 import os
 from pathlib import Path
@@ -11,14 +12,16 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "packages" / package / "src")
-                for package in ("core", "backend-tensorrt", "models/4.25")]
+                for package in ("core", "backend-tensorrt", "models/4.25", "models/4.25-scale8")]
 
 import vapoursynth as vs
 from rife_superboost import Model, interpolate
 from rife_superboost.api import _frame_view, _ReadyFrames
-from rife_superboost.errors import InferenceError
+from rife_superboost.errors import InferenceError, RifeError
 from rife_superboost_model_425 import get_model
+from rife_superboost_model_425_scale8 import get_model as get_scale8
 from rife_superboost_tensorrt import TensorRT
+from rife_superboost_tensorrt._cache import spatial_profile
 from rife_superboost_tensorrt.synthfilter import Playback
 
 
@@ -154,7 +157,7 @@ class SchedulingTests(unittest.TestCase):
                                              for i in range(4) for j in range(1, factor)])
 
 
-@unittest.skipUnless(os.environ.get("RSB_TEST_GPU") == "1", "requires staged binaries, 4.25 assets and an NVIDIA GPU")
+@unittest.skipUnless(os.environ.get("RSB_TEST_GPU") == "1", "requires staged binaries, 4.25/Scale8 assets and an NVIDIA GPU")
 class NativeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -170,6 +173,69 @@ class NativeTests(unittest.TestCase):
         worker = cfg.create_session(self.model, 194, 114)
         self.addCleanup(worker.close)
         return worker
+
+    def test_shared_plans_with_shape_local_graphs(self):
+        model = get_scale8()
+        cfg = self.config(precision="coarse012", cache_slots=3, cuda_graph=True).for_input(2)
+        manifests = None
+        sizes = []
+        for w, h in ((194, 114), (385, 255), (194, 114)):
+            worker = cfg.create_session(model, w, h)
+            self.addCleanup(worker.close)
+            info = worker.diagnostics
+            paths = {k: v["manifest"] for k, v in info["engines"].items()}
+            if manifests is not None:
+                self.assertTrue(info["cache_hit"])
+                self.assertEqual(paths, manifests)
+            manifests = paths
+            self.assertEqual(info["padded_wh"], [(d + 127) // 128 * 128 for d in (w, h)])
+            self.assertEqual(info["identity"]["profile_wh"], spatial_profile(*info["padded_wh"]))
+            src = vs.core.std.BlankClip(width=w, height=h, format=vs.RGBH, length=1).get_frame(0)
+            dst = src.copy()
+            worker.run(_frame_view(src), _frame_view(src), _frame_view(dst, True), 0.5)
+            stats = worker.statistics()
+            self.assertTrue(stats["cuda_graph"])
+            self.assertLess(stats["context_device_bytes"], stats["context_max_device_bytes"])
+            sizes.append(stats["context_device_bytes"])
+            worker.close()
+        self.assertLess(0, sizes[0])
+        self.assertLess(sizes[0], sizes[1])
+        self.assertEqual(sizes[0], sizes[2])
+
+    def test_coarse012_playback_and_precision_boundaries(self):
+        model = get_scale8()
+        config = self.config(precision="coarse012", cache_slots=3, cuda_graph=True)
+        with self.assertRaisesRegex(RifeError, "coarse012"):
+            config.create_session(self.model, 194, 114)
+        with self.assertRaisesRegex(RifeError, "fused=True"):
+            replace(config, fused=False).create_session(model, 194, 114)
+        for fmt, storage in ((vs.RGBH, "fp16"), (vs.RGBS, "fp32")):
+            with self.subTest(storage=storage):
+                layout = model.for_backend("coarse012", storage)
+                self.assertEqual(layout.asset("encoder"), model.for_backend("fp32", storage).asset("encoder"))
+                self.assertNotEqual(layout.asset("synthesis"), model.for_backend("fp16", storage).asset("synthesis"))
+                with self.assertRaisesRegex(RifeError, "fp32 encoder features"):
+                    replace(layout, feature_precision="fp16").verify()
+                src = clip(fmt)
+                worker = config.for_input(src.format.bytes_per_sample).create_session(model, src.width, src.height)
+                self.addCleanup(worker.close)
+                info = worker.diagnostics
+                self.assertEqual((info["precision"], info["graph_io_storage"], info["feature_storage"]),
+                                 ("coarse012", storage, "fp32"))
+                self.assertEqual(info["engines"]["encoder"]["identity"]["build"]["precision"], "fp32")
+                self.assertTrue(worker.lookahead)
+                frames = [src.get_frame(i) for i in range(7)]
+                out = frames[0].copy()
+                for i in range(5):
+                    a, b, c = frames[i:i + 3]
+                    worker.run_ahead(_frame_view(a), _frame_view(b), _frame_view(out, True), _frame_view(c), i)
+                self.assertGreater(worker.statistics()["prefetch_hits"], 0)
+                expected = pixels(out)
+                worker.reset()
+                worker.run(_frame_view(a), _frame_view(b), _frame_view(out, True), 0.5, frame_ids=(4, 5))
+                self.assertEqual(pixels(out), expected)
+                self.assertNotEqual(pixels(out), pixels(b))
+                worker.close()
 
     def test_direct_and_speculative_results(self):
         for fmt, graph in ((vs.RGBH, True), (vs.RGBS, False)):

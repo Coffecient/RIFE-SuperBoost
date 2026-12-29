@@ -1,5 +1,11 @@
 # Third-party notices
 
+## CLI11
+
+The private TensorRT engine builder includes [CLI11 2.7.2](https://github.com/CLIUtils/CLI11/releases/tag/v2.7.2)
+for command-line parsing. CLI11 is licensed under BSD-3-Clause. The backend
+wheel includes the [complete CLI11 notice](packages/backend-tensorrt/src/rife_superboost_tensorrt/licenses/CLI11-LICENSE.txt).
+
 ## dev7 completion of M3
 
 `tools/optimize/tensorrt_network.py` derives its neural modules from the audited
@@ -53,15 +59,15 @@ export path.
 ## M2 native runtime and packages
 
 The new core, backend, builder, CUDA transfer kernels, C ABI and build/validation
-tools are project code under MIT. Utility and lifecycle patterns reviewed from
-this workspace's independently written `native-lab` are identified in
-`docs/evidence/m2-source-review.json`; that review does not relicense the whole lab.
+tools are project code under MIT. Utility and lifecycle patterns from this
+workspace's independently written `native-lab` were reviewed; that review does
+not relicense the whole lab.
 No vs-mlrt/vstrt, community TensorRT backend, or VS implementation source is copied
 or linked into the native binaries. The Python core uses VapourSynth's public API.
 
 TensorRT 10.16.1.11 headers/import libraries and external NVIDIA runtime DLLs come
-from the user-supplied SDK archive pinned in
-`docs/evidence/tensorrt-10.16.1.11-archive.json`. Its runtime binaries are not included
+from the user-supplied `TensorRT-10.16.1.11.Windows.amd64.cuda-13.2.zip`
+SDK archive. Its runtime binaries are not included
 in the M2 backend wheel; the selected directory and exact loaded identities are
 recorded by the backend. NVIDIA SDK and runtime terms apply independently of MIT.
 
@@ -128,7 +134,7 @@ the official dependency separately and keeps the actual identities in cache keys
 
 The backend still statically links CUDA runtime. Its complete CUDA notices and
 an explicit NOTICE are included both as package data and wheel license files;
-the wheel license expression is `MIT AND LicenseRef-NVIDIA-CUDA`. This does not
+the wheel license expression is `MIT AND BSD-3-Clause AND LicenseRef-NVIDIA-CUDA`. This does not
 change the MIT license of project source. Static MSVC runtime redistribution
 continues under its original terms. No SDK headers, import libraries, compiler,
 `trtexec`, TensorRT Python bindings, or NVIDIA runtime DLLs are vendored in a
@@ -136,6 +142,5 @@ project wheel. The official dependency retains its own license and copyright.
 
 The model providers, metadata-based runtime discovery, external weight identity,
 standard build guards, child-process path handling and verification tools are new
-project code. See [the source review](docs/evidence/m5-source-review.json) and
-[distribution policy](docs/DISTRIBUTION.zh-CN.md). No upstream initializer code is
-copied; discovery deliberately avoids executing it.
+project code. No upstream initializer code is copied; discovery deliberately
+avoids executing it.

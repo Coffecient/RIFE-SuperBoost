@@ -19,6 +19,9 @@ template<class Action> int boundary(Action action) noexcept {
 }
 struct Network {
     std::unique_ptr<nvinfer1::ICudaEngine> engine;
+    // The context (and all captured graphs) must die before its activation storage.
+    Buffer activations;
+    size_t activation_bytes = 0;
     std::unique_ptr<nvinfer1::IExecutionContext> context;
     Network(nvinfer1::IRuntime& runtime, const fs::path& path, int w, int h, int channels, const std::string& role) {
         // runtime/path: owning runtime and prepared engine; w/h: padded dimensions;
@@ -27,7 +30,7 @@ struct Network {
         engine.reset(runtime.deserializeCudaEngine(data.data(), data.size()));
         require(bool(engine), "Engine deserialization failed; rebuild this cache entry");
         require(engine->getNbIOTensors() == (role == "full" ? 4 : role == "encoder" ? 2 : 6), "Prepared engine IO count mismatch");
-        context.reset(engine->createExecutionContext());
+        context.reset(engine->createExecutionContext(nvinfer1::ExecutionContextAllocationStrategy::kUSER_MANAGED));
         require(bool(context), "TensorRT context allocation failed");
         for (int i = 0; i < engine->getNbIOTensors(); ++i) {
             const char* name = engine->getIOTensorName(i);
@@ -45,9 +48,18 @@ struct Network {
                 require(context->setInputShape(name, dims), "Engine profile does not support padded dimensions");
             } else require(key == (role == "encoder" ? "feature" : "output"), "Unexpected engine output");
         }
+        require(context->inferShapes(0, nullptr) == 0, "Could not resolve all engine input shapes");
         auto dims = context->getTensorShape(role == "encoder" ? "feature" : "output");
         require(dims.nbDims == 4 && dims.d[0] == 1 && dims.d[1] == (role == "encoder" ? channels : 3) &&
                 dims.d[2] == h && dims.d[3] == w, "Engine output shape mismatch");
+
+        // Profile 0 is implicit. A Live has one immutable padded shape: repartition
+        // once before warm-up, never reallocate while replaying or seeking.
+        activation_bytes = context->updateDeviceMemorySizeForShapes();
+        require(activation_bytes != 0 || engine->getDeviceMemorySizeV2() == 0,
+                "TensorRT could not size activation memory for the requested shape");
+        if (activation_bytes) activations.allocate(activation_bytes);
+        context->setDeviceMemoryV2(activations.device, static_cast<int64_t>(activation_bytes));
     }
     void bind(const char* name, void* address) {
         // name/address: device IO binding retained through stream completion.
@@ -503,6 +515,8 @@ RSB_API int rsbStats(void* handle, char* json, size_t capacity) noexcept {
             << ",\"encoder_graphs\":" << std::count_if(l.encoder_graphs.begin(), l.encoder_graphs.end(), [](const auto& p) { return bool(p); })
             << ",\"image_storage_bytes\":" << l.image_bytes << ",\"feature_storage_bytes\":" << l.feature_bytes << ",\"binding_d2d_bytes\":0"
             << ",\"last_gpu_ms\":" << l.last_gpu_ms << ",\"context_device_bytes\":"
+            << l.synthesis->activation_bytes + (l.encoder ? l.encoder->activation_bytes : 0)
+            << ",\"context_max_device_bytes\":"
             << l.synthesis->engine->getDeviceMemorySizeV2() + (l.encoder ? l.encoder->engine->getDeviceMemorySizeV2() : 0) << '}';
         auto value = out.str(); require(json && capacity > value.size(), "Stats buffer too small"); std::memcpy(json, value.c_str(), value.size() + 1);
     });

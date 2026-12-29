@@ -44,7 +44,7 @@ class Model:
         synthesis_sha256: Expected synthesis digest.
         encoding_channels: Four or sixteen for a split model; zero for full-only.
         contract: Versioned prepared-graph contract, included in engine identity.
-        precision: Prepared neural arithmetic policy, separate from RGB storage.
+        precision: Prepared neural policy, including backend-only coarse012.
         fp16: Optional pre-generated mixed variant from the same model bundle.
         external_data: Prepared ONNX external weight files and their SHA-256 digests.
             Shared across graphs; verified without importing ONNX or changing files.
@@ -155,7 +155,7 @@ class Model:
 
     def _verify(self, digest_for: Callable[[Path], str]) -> None:
         if (self.alignment not in (64, 128) or self.purpose not in ("reference", "production") or
-                self.precision not in ("fp16", "fp32") or
+                self.precision not in ("fp16", "fp32", "coarse012") or
                 not isinstance(self.variant_id, str) or not self.variant_id or
                 not isinstance(self.weight_family, str) or not self.weight_family or
                 self.quantization not in ("none", "ptq", "qat") or
@@ -164,6 +164,12 @@ class Model:
                 not isinstance(self.validated_backends, tuple) or
                 any(not isinstance(name, str) or not name for name in self.validated_backends)):
             raise RifeError("Invalid model identity, graph path, alignment, or purpose")
+        if self.precision == "coarse012" and (self.execution != "trt-fused-v1" or self.graph is not None):
+            raise RifeError("coarse012 requires a prepared split TensorRT graph")
+        if self.execution == "trt-fused-v1":
+            expected_features = "fp32" if self.precision == "coarse012" else self.precision
+            if self.feature_precision != expected_features:
+                raise RifeError(f"{self.precision} requires {expected_features} encoder features")
         if self.graph is not None or self.sha256 is not None:
             if (not isinstance(self.graph, Path) or not self.graph.is_absolute() or not self.graph.is_file() or
                     not isinstance(self.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.sha256)):
@@ -202,7 +208,7 @@ class Model:
             if (not isinstance(variant, Model) or variant.execution != "trt-fused-v1" or variant.backend_variants or
                     (variant.model_id, variant.alignment, variant.encoding_channels, variant.variant_id, variant.weight_family, variant.quantization) !=
                     (self.model_id, self.alignment, self.encoding_channels, self.variant_id, self.weight_family, self.quantization) or
-                    variant.external_data != self.external_data or variant.feature_precision != variant.precision or
+                    variant.external_data != self.external_data or
                     variant.validated_backends != self.validated_backends):
                 raise RifeError("Invalid prepared backend layout family")
             key = (variant.execution, variant.precision, variant.io_precision)
@@ -223,7 +229,7 @@ class Model:
 
     @property
     def precisions(self) -> tuple[str, ...]:
-        """Return neural precision assets actually present in this model bundle."""
+        """Return portable policies. Fused layouts are selected with for_backend()."""
         return ("fp16", "fp32") if self.fp16 is not None else (self.precision,)
 
     def for_precision(self, precision: str) -> Model:

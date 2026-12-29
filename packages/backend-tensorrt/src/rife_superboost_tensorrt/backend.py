@@ -13,7 +13,7 @@ from rife_superboost._protocol import FrameView
 from rife_superboost.errors import InferenceError, RifeError
 from rife_superboost.models import Model
 
-from ._cache import ensure_engine
+from ._cache import ensure_engine, padded_size
 from ._loader import load_native, resolve_runtime
 from ._progress import BuildFeedback
 
@@ -145,6 +145,7 @@ class TensorRT:
     Args:
         runtime_dir: NVIDIA DLL directory. None selects the pinned official library wheel.
         cache_dir: Writable cache root. None selects LOCALAPPDATA/RIFE-SuperBoost/tensorrt.
+            Plans are shared across padded sizes in one dynamic profile, not across sessions' bindings.
         device: CUDA device ordinal.
         workspace_mib: Engine-builder workspace limit in MiB.
         build_timeout: Maximum native-builder wall time in seconds.
@@ -155,9 +156,9 @@ class TensorRT:
         cache_slots: Additional hard slot cap; at least two slots must fit.
         cuda_graph: Capture encoder slots and fixed-binding synthesis pairs; the
             synthesis Graph LRU is bounded to sixteen entries.
-        precision: Convolution arithmetic policy, fp16 by default. Prepared mixed
-            graphs retain FP32 residual accumulation/sampling/geometry, independent
-            of RGBH/RGBS IO. Neither policy converts graphs during playback.
+        precision: fp16 (default, FP32 residuals), fp32, or coarse012 on prepared
+            fused models. coarse012 keeps the encoder and blocks 0–2 in FP32,
+            then uses FP16 refinement including residuals in blocks 3–4.
         build_feedback: console shows cold-build/wait status in one system terminal
             for all engine roles; log is headless. window remains an alias.
         fused: Use supplied TensorRT fusion assets when the model package has them.
@@ -166,7 +167,7 @@ class TensorRT:
         lookahead: During sequential 2x VS playback, pipeline at most one extra
             midpoint when the next input is ready and three cached slots fit.
 
-    Both policies disable TF32. Geometry remains FP32; prepared fused layouts
+    All policies disable TF32. Geometry remains FP32; prepared fused layouts
     retain RGBH/RGBS source storage and the encoder's actual output precision.
     """
 
@@ -197,11 +198,11 @@ class TensorRT:
     @staticmethod
     def capabilities() -> dict:
         """Report implemented policies without loading NVIDIA libraries."""
-        return {"platform": "windows-x64", "network_precisions": ["fp16", "fp32"],
+        return {"platform": "windows-x64", "network_precisions": ["fp16", "fp32", "coarse012"],
                 "default_precision": "fp16", "geometry": "fp32", "graph_io_storage": ["fp16", "fp32"],
                 "prepared_fusions": True, "direct_cache_binding": True, "build_feedback": ["console", "log"],
                 "formats": ["RGBH", "RGBS"], "request_skip": True, "encoding_cache": True,
-                "cuda_graph": True, "lookahead": True, "color_conversion": False}
+                "cuda_graph": True, "lookahead": True, "dynamic_profiles": True, "color_conversion": False}
 
     def create_session(self, model: Model, width: int, height: int) -> TensorRTSession:
         """Create a real native session from an already prepared graph.
@@ -219,8 +220,8 @@ class TensorRT:
             raise RifeError("build_timeout must be 1..86400 seconds")
         if type(width) is not int or type(height) is not int or not 1 <= width <= 8192 or not 1 <= height <= 8192:
             raise RifeError("Frame width and height must be integers in 1..8192")
-        if not isinstance(self.precision, str) or self.precision not in ("fp16", "fp32"):
-            raise RifeError("precision must be 'fp16' or 'fp32'")
+        if not isinstance(self.precision, str) or self.precision not in ("fp16", "fp32", "coarse012"):
+            raise RifeError("precision must be 'fp16', 'fp32' or 'coarse012'")
         if self.build_feedback not in ("window", "console", "log"):
             raise RifeError("build_feedback must be 'console' or 'log'")
         model.verify()
@@ -239,10 +240,12 @@ class TensorRT:
         if model.validated_backends and "tensorrt" not in model.validated_backends:
             raise RifeError("This prepared graph family has not been validated for TensorRT")
         storage = ("fp16" if self._input_bytes == 2 else "fp32") if self.io_precision == "auto" else self.io_precision
+        if self.precision == "coarse012" and not self.fused:
+            raise RifeError("coarse012 requires fused=True")
         model = model.for_backend(self.precision, storage) if self.fused and model.backend_variants else model.for_precision(self.precision)
         split = model.encoder is not None and (self.encoding_cache or model.graph is None)
         if split:
-            pw, ph = (width + 127) // 128 * 128, (height + 127) // 128 * 128
+            pw, ph = padded_size(width, height, model.alignment)
             minimum = pw * ph * (3 * (2 if model.io_precision == "fp16" else 4) + model.encoding_channels * (2 if model.feature_precision == "fp16" else 4)) * 2
             if self.frame_cache_mib * 1024 * 1024 < minimum:
                 raise RifeError(f"frame_cache_mib cannot hold two RGB/feature slots; need at least {(minimum + 1048575) // 1048576} MiB")
@@ -266,10 +269,10 @@ class TensorRT:
             diagnostics: dict[str, object] = dict(reports["synthesis" if split else "full"])
             diagnostics.update(engines=reports, encoding_cache=split and self.encoding_cache,
                                execution_layout="split" if split else "full", cuda_graph=self.cuda_graph,
-                               variant_id=model.variant_id, weight_family=model.weight_family, quantization=model.quantization)
-            diagnostics.update(precision=model.precision, geometry="fp32", graph_io_storage=model.io_precision,
-                               feature_storage=model.feature_precision, prepared_execution=model.execution)
-            diagnostics["cache_hit"] = all(report["cache_hit"] for report in reports.values())
+                               variant_id=model.variant_id, weight_family=model.weight_family, quantization=model.quantization,
+                               precision=model.precision, geometry="fp32", graph_io_storage=model.io_precision,
+                               feature_storage=model.feature_precision, prepared_execution=model.execution,
+                               cache_hit=all(report["cache_hit"] for report in reports.values()))
             if progress.active:
                 progress.update("building", "Loading compiled engines; video processing will resume shortly")
             return TensorRTSession(native, engines, model, width, height, self, diagnostics)

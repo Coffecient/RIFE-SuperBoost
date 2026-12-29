@@ -12,6 +12,43 @@ RGBH selects Half RGB storage and RGBS retains Float storage automatically;
 geometry and protected residual arithmetic remain Float. Set `fused=False`
 for the prepared portable graph control. No ONNX is rewritten during playback.
 
+The `4.25-scale8` bundle also supports `TensorRT(precision="coarse012")`
+with `fused=True`. It uses FP32 encoder features and FP32 blocks 0–2, then
+FP16 blocks 3–4 including residuals. RGB storage stays independent. The
+encoder cache is shared with the matching FP32 layout; the synthesis plan
+has its own cache key. This is opt-in; other models and the default FP16
+policy are unchanged. Install matching builds of all three wheels together.
+
+For RGBH with four Half feature channels per frame, the non-initial 4→2
+and 2→1 flow-warp stages automatically fuse flow updates with sampling and
+HWC8 packing. FP32 geometry, the full outgoing flow and the plugin interface
+are unchanged. Other layouts and scale pairs use the general kernels. No
+player option or Triton installation is required.
+
+### Dynamic engine cache
+
+The backend chooses one TensorRT profile from the **padded** width and height.
+It pads on the right and bottom to multiples of 128; it does not scale the
+picture to OPT. The common profile has MIN 128×128, OPT 2560×1536 and MAX
+3840×2176. Thus 720p, 1080p, cropped films, 1440p and UHD can reuse the same
+plans. Taller inputs fitting 2176×3840 use a transposed profile. Larger
+outliers are grouped into 512-pixel buckets on each axis, up to 8192.
+
+Cache schema 6 keys on all three bounds, not the first clip's dimensions.
+Model assets, storage, precision, workspace, device and native binaries
+still participate in the key. Previous fixed-size plans are not reused.
+The CLI accepts the ordinary OPT `--width` and `--height` plus the complete set
+of `--min-width`, `--min-height`, `--max-width` and `--max-height`; omitting
+the whole set keeps fixed-size builds available for developer comparisons.
+
+Each constant-size clip gets its own context, buffers and CUDA Graph bindings.
+Activation memory is sized **after** setting that clip's actual input shapes,
+once before warm-up. `statistics()` reports the allocated activation bytes
+(`context_device_bytes`) and the sum of engine upper bounds
+(`context_max_device_bytes`); neither is total GPU memory. Inspect
+`diagnostics["identity"]["profile_wh"]` and `diagnostics["padded_wh"]` for
+the profile and the actual clip size, respectively.
+
 ### Buffered playback
 
 For sequential 2× interpolation, `lookahead=True` (the default) can run the

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "version": "0.1.0.dev9",
+  "version": "0.1.0.dev10",
   "revision": "m3-completion-v1",
   "models": [
     {
@@ -8,8 +8,8 @@
       "variant_id": "float",
       "layout": "split-shared-float-v2",
       "source_graph_bytes": 111413862,
-      "asset_bytes": 25402102,
-      "descriptor_sha256": "6f51dac2c633e3bd61bf636e78d3ebbe98a4844478a351d4d343b48d8d61e82d",
+      "asset_bytes": 25402103,
+      "descriptor_sha256": "04d30fdc4fd94c5b85c02f1e3d8f0f6f3d42476fa3867f7c24f939140aebd2cb",
       "graphs": [
         {
           "precision": "fp32",
@@ -215,15 +215,15 @@
           "bytes": 24609600
         }
       ],
-      "provenance_sha256": "611dfb6ae76338d593380e0b76f5bd35162fb82a3d2c44f18890fc01fc21bace"
+      "provenance_sha256": "459611452b9d486eb266cf296b006a77fd760a996975cb021bdc9e45bd5d1d46"
     },
     {
       "id": "4.25-lite",
       "variant_id": "float",
       "layout": "split-shared-float-v2",
       "source_graph_bytes": 110672174,
-      "asset_bytes": 25234542,
-      "descriptor_sha256": "23d0336174d5652d97e7b2db6f6b494baf7c950ea05fbb1861afb1b65fd48cab",
+      "asset_bytes": 25234543,
+      "descriptor_sha256": "7a3b8c7b2f8560585276315dfc2b38b323525be40b25693586b8e19d1695efe9",
       "graphs": [
         {
           "precision": "fp32",
@@ -429,15 +429,15 @@
           "bytes": 24445440
         }
       ],
-      "provenance_sha256": "616a8c9c4592723e9b3c670f5f45f307321a478021e7f66ae82182d986f4c87f"
+      "provenance_sha256": "cbf54d1e76fccc586bbdf2dc95a7277bf3e8b4e244dabb564e0319811972c741"
     },
     {
       "id": "4.26",
       "variant_id": "float",
       "layout": "split-shared-float-v2",
       "source_graph_bytes": 111413862,
-      "asset_bytes": 25402040,
-      "descriptor_sha256": "14172615b01275e8ce396c4379cc01bdae1ea773252898a55315d7028834ba69",
+      "asset_bytes": 25402041,
+      "descriptor_sha256": "cf40aa2a9dc39af9fdf2c55a79b869b11a1b76613fac4938a088b2f45895023e",
       "graphs": [
         {
           "precision": "fp32",
@@ -643,15 +643,15 @@
           "bytes": 24609600
         }
       ],
-      "provenance_sha256": "809f336656d1a4e4034bb7a6c864601f1cf18565ae7772a240ea35d2fa880394"
+      "provenance_sha256": "9e65ce8c2f86cc411dc64cf7f19468ea45e0f7b69fa2eed0c94d74db67ee3d02"
     },
     {
       "id": "4.26-large",
       "variant_id": "float",
       "layout": "split-shared-float-v2",
       "source_graph_bytes": 112534578,
-      "asset_bytes": 25652227,
-      "descriptor_sha256": "a29b3547eefcf2d7c470249c132382bf0ee460d2e513c373a66e2639ef6849da",
+      "asset_bytes": 25652228,
+      "descriptor_sha256": "1f18c4236dc2d1edfc97306b08b1b055bb8be3156ce3267d4d6143e3847b3cde",
       "graphs": [
         {
           "precision": "fp32",
@@ -857,15 +857,15 @@
           "bytes": 24858432
         }
       ],
-      "provenance_sha256": "3b144cce26d11b3148269b13e243e41054bc7d8583f8cb542f39cd14cafd156f"
+      "provenance_sha256": "d5d3f7d98aea8bd6f5e12f2e771f75fd0d2741cb567f158ab56cba21aee844f1"
     },
     {
       "id": "4.25-scale8",
       "variant_id": "float",
       "layout": "split-shared-float-v2",
-      "source_graph_bytes": 111415126,
-      "asset_bytes": 25403984,
-      "descriptor_sha256": "0705699a4f5b99d861f72b1eff42a45105c961161f193a6422f531fc84f8b895",
+      "source_graph_bytes": 158560821,
+      "asset_bytes": 25608974,
+      "descriptor_sha256": "198a9288aade4c6d895bd22024458a4bde52ea30a970f88d38b66983ef28aed8",
       "graphs": [
         {
           "precision": "fp32",
@@ -1062,6 +1062,38 @@
           "shared_fp32_weight_casts": 110,
           "all_fields_and_tensor_bytes_exact_after_constant_cast_folding": true,
           "native_validation_required": true
+        },
+        {
+          "precision": "coarse012",
+          "role": "synthesis",
+          "file": "trt-fused-coarse012-io-fp32-synthesis.onnx",
+          "source_file": "trt-fused-coarse012-io-fp32-synthesis.onnx",
+          "execution": "trt-fused-v1",
+          "io_precision": "fp32",
+          "source_sha256": "931b595646503792a49ee8e51dab38275d791474c8b4a6315d34b9cac6737e72",
+          "sha256": "43f21bfb91e58d4b0478045fca79bb99e13d318860b52236096924e00ad4554e",
+          "source_bytes": 23573225,
+          "bytes": 101504,
+          "externalized_initializers": 55,
+          "shared_fp32_weight_casts": 60,
+          "all_fields_and_tensor_bytes_exact_after_constant_cast_folding": true,
+          "native_validation_required": true
+        },
+        {
+          "precision": "coarse012",
+          "role": "synthesis",
+          "file": "trt-fused-coarse012-io-fp16-synthesis.onnx",
+          "source_file": "trt-fused-coarse012-io-fp16-synthesis.onnx",
+          "execution": "trt-fused-v1",
+          "io_precision": "fp16",
+          "source_sha256": "82cb6db8af906c426f7f860a76aff84d50aa042f8b747122c069822edcf91480",
+          "sha256": "2f07289c83b258462d886f8ad6801a3ed18ea2688d0e5cc9322d7790250549a9",
+          "source_bytes": 23572470,
+          "bytes": 100749,
+          "externalized_initializers": 55,
+          "shared_fp32_weight_casts": 60,
+          "all_fields_and_tensor_bytes_exact_after_constant_cast_folding": true,
+          "native_validation_required": true
         }
       ],
       "external_data": [
@@ -1071,15 +1103,15 @@
           "bytes": 24609600
         }
       ],
-      "provenance_sha256": "902a0a27d19051726e1c1477dcfbe4d64f4130249e7d251744cd186317db269b"
+      "provenance_sha256": "73640bb1b031feb9cf3eecb5ca7b12762b7c77675f36805ce4a5eaa2fb8f9f08"
     },
     {
       "id": "4.26-scale8",
       "variant_id": "float",
       "layout": "split-shared-float-v2",
       "source_graph_bytes": 111415126,
-      "asset_bytes": 25403922,
-      "descriptor_sha256": "b3e28716a00b52f68d9284946a706db74ad1cbeb12f0f0f8c953075b64244f7a",
+      "asset_bytes": 25403923,
+      "descriptor_sha256": "2f8cb4177fd23fa3b475408b7b3497d47f3519a5f1e4de061b081666803d9dfa",
       "graphs": [
         {
           "precision": "fp32",
@@ -1285,7 +1317,7 @@
           "bytes": 24609600
         }
       ],
-      "provenance_sha256": "d273eec382330d81e181d7e2a7bea98f341d10acd72d63c9cef1ab3904360c1b"
+      "provenance_sha256": "99085ddd85bc11a97ceb1749a2e50ac03ee8062abcb7796737b454ff1e5ddda3"
     }
   ]
 }

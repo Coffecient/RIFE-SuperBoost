@@ -219,6 +219,9 @@ def load_native(runtime_dir: Path) -> Native:
         key = str(runtime_dir.resolve())
         if key not in _loaded:
             _loaded[key] = Native(runtime_dir)
+            # Native just checked loaded modules and hashed the binaries.
+            # Only a later session needs to detect changes since that load.
+            return _loaded[key]
         native = _loaded[key]
         if file_digest(native.binary) != native.identity["runtime_sha256"]:
             raise VersionConflictError("The loaded runtime DLL changed on disk; restart the host")

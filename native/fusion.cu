@@ -33,6 +33,71 @@ __device__ Sample displaced(int x, int y, float fx, float fy, int h, int w) {
     return position(__fmul_rn(__fmul_rn(__fadd_rn(gx, 1.f), .5f), float(w-1)),
                     __fmul_rn(__fmul_rn(__fadd_rn(gy, 1.f), .5f), float(h-1)), h, w);
 }
+// Eight adjacent Half channels form one aligned HWC8 store, rounded only at output.
+__device__ unsigned half_pair(float a, float b) {
+    __half2 pair = __floats2half2_rn(a, b);
+    return __half_as_ushort(pair.x) | (unsigned(__half_as_ushort(pair.y)) << 16);
+}
+
+// For 2->1 and 4->2 each output pixel owns a disjoint 1x1 or 2x2 patch of the
+// full-resolution flow. Write it for the next stage AND sample it in registers.
+// At coarser scales, sampling only the four center pixels would leave holes.
+template<int Scale>
+__global__ void dense_warp_pack(const __grid_constant__ Inputs in, float* flow, uint4* packed, int h, int w) {
+    static_assert(Scale == 1 || Scale == 2);
+    constexpr int previous = 2 * Scale, corners = Scale * Scale;
+    const int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y;
+    if (x >= w / Scale) return;
+    // Dimensions are bounded by the plugin (8192 per axis).
+    const int pixels = h * w, rh = h / previous, rw = w / previous;
+    const int out = y * (w / Scale) + x;
+    const Sample state = position((x + .5f) * .5f - .5f, (y + .5f) * .5f - .5f, rh, rw);
+    // RGB pair [0,6), features [6,14), time, mask + state [15,24),
+    // scaled flow [24,28), zero padding [28,32).
+    float channels[32]{};
+#pragma unroll
+    for (int k = 0; k < corners; ++k) {
+        const int sx = x * Scale + k % 2, sy = y * Scale + k / 2;
+        const int pixel = sy * w + sx;
+        const Sample motion = position((sx + .5f) / previous - .5f, (sy + .5f) / previous - .5f, rh, rw);
+#pragma unroll
+        for (int frame = 0; frame < 2; ++frame) {
+            float delta[2];
+#pragma unroll
+            for (int d = 0; d < 2; ++d) {
+                const int c = 2 * frame + d, index = c * pixels + pixel;
+                const float increment = __fmul_rn(sample(in.p[5], 4, c * rh * rw, motion), float(previous));
+                delta[d] = __fadd_rn(load(in.p[4], 4, index), increment);
+                flow[index] = delta[d];
+                channels[24 + c] = __fmaf_rn(delta[d], 1.f / corners, channels[24 + c]);
+            }
+            const Sample src = displaced(sx, sy, delta[0], delta[1], h, w);
+#pragma unroll
+            for (int c = 0; c < 7; ++c) {
+                const bool rgb = c < 3;
+                const int channel = rgb ? 3 * frame + c : 6 + 4 * frame + c - 3;
+                const float value = sample(in.p[rgb ? frame : frame + 2], 2, (rgb ? c : c - 3) * pixels, src);
+                channels[channel] = __fadd_rn(channels[channel], value);
+            }
+        }
+    }
+    if constexpr (Scale == 2) {
+#pragma unroll
+        for (int c = 0; c < 14; ++c) channels[c] *= .25f;
+#pragma unroll
+        for (int c = 24; c < 28; ++c) channels[c] *= .5f;
+    }
+    channels[14] = load(in.p[6], 4, 0);
+#pragma unroll
+    for (int c = 0; c < 9; ++c) channels[15 + c] = sample(in.p[5], 4, (c + 4) * rh * rw, state);
+#pragma unroll
+    for (int group = 0; group < 4; ++group) {
+        const float* v = channels + group * 8;
+        packed[out * 4 + group] = make_uint4(half_pair(v[0], v[1]), half_pair(v[2], v[3]),
+                                             half_pair(v[4], v[5]), half_pair(v[6], v[7]));
+    }
+}
+
 __global__ void update_flow(Inputs in, float* output, int h, int w, RsbFusion f) {
     int64_t pixel = int64_t(blockIdx.x) * blockDim.x + threadIdx.x, pixels = int64_t(h) * w;
     if (pixel >= pixels) return;
@@ -139,6 +204,18 @@ cudaError_t rsb_fusion(int kind, RsbFusion fields, const void* const* inputs, vo
     else {
         float* flow=kind==1?static_cast<float*>(outputs[1]):nullptr;
         if(kind==1) {
+            if (!fields.first && fields.features == 4 && fields.half && image_bytes == 2 &&
+                (fields.scale == 1 || fields.scale == 2) && fields.previous_scale == 2 * fields.scale &&
+                reinterpret_cast<uintptr_t>(outputs[0]) % alignof(uint4) == 0) {
+                constexpr int threads = 128;
+                const dim3 grid((width / fields.scale + threads - 1) / threads, height / fields.scale);
+                auto* packed = static_cast<uint4*>(outputs[0]);
+                if (fields.scale == 1)
+                    dense_warp_pack<1><<<grid, threads, 0, stream>>>(in, flow, packed, height, width);
+                else
+                    dense_warp_pack<2><<<grid, threads, 0, stream>>>(in, flow, packed, height, width);
+                return cudaGetLastError();
+            }
             update_flow<<<unsigned((int64_t(height)*width+255)/256),256,0,stream>>>(in,flow,height,width,fields);
             auto status=cudaGetLastError(); if(status!=cudaSuccess)return status;
         }

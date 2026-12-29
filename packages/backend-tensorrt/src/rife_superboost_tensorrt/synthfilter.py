@@ -53,9 +53,9 @@ def _prepare(key: _Key) -> TensorRTSession:
         src, dst = _frame_view(blank), _frame_view(result, True)
         # Capture a sequential rotation (including wraparound) up to the
         # graph LRU limit. The first run_ahead also allocates its staging.
-        stats = worker.statistics()
         count = 1
         if config.cuda_graph and worker.reuse_encoding:
+            stats = worker.statistics()
             count = min(stats["slots"], stats["synthesis_graph_limit"])
         for i in range(max(1, count)):
             if worker.lookahead:

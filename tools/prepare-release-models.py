@@ -121,11 +121,20 @@ def prepare(model_id: str, suffix: str, upstream: dict) -> dict:
             entry.pop("graph", None)
             for role in ("encoder", "synthesis"):
                 asset = entry["cache_graphs"][role]
+                if precision == "coarse012" and role == "encoder":
+                    # Publish the already verified FP32 encoder once per RGB layout.
+                    base = f"trt-fused-fp32-io-{entry['io_precision']}"
+                    if asset != fused_record["variants"][base]["cache_graphs"][role]:
+                        raise ValueError("coarse012 must reuse the matching FP32 encoder")
+                    entry["cache_graphs"][role] = descriptor["backend_variants"][base]["cache_graphs"][role]
+                    continue
                 original = source_folder / asset["file"]
                 if digest(original) != asset["sha256"]:
                     raise ValueError(f"Prepared source graph changed: {original}")
                 graph = onnx.load(original)
-                casts = share_float_weights(graph, onnx.load(source / "fp32" / (role + ".onnx"))) if precision == "fp16" else 0
+                casts = 0
+                if precision in ("fp16", "coarse012"):
+                    casts = share_float_weights(graph, onnx.load(source / "fp32" / (role + ".onnx")))
                 externalized = 0
                 for tensor in graph.graph.initializer:
                     if len(tensor.raw_data) < 1024:
@@ -171,6 +180,17 @@ def prepare(model_id: str, suffix: str, upstream: dict) -> dict:
     if "inference_profile" in descriptor:
         provenance["inference_profile"] = descriptor["inference_profile"]
 
+    # Fused policies need not have a portable equivalent. Validate all
+    # published graphs, then use ORT only for the portable precision pair.
+    for record in graphs:
+        original, published = originals[record["file"]], target / record["file"]
+        a, b = fold_weight_casts(onnx.load(original)), fold_weight_casts(onnx.load(published))
+        assert a == b, (model_id, record["file"], "protobuf mismatch")
+        onnx.checker.check_model(str(published), full_check=True)
+        record["all_fields_and_tensor_bytes_exact_after_constant_cast_folding"] = True
+        if record["execution"] == "trt-fused-v1":
+            record["native_validation_required"] = True
+
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     # Fold constant weight Casts before ORT's CPU FP16 emulation inserts FP32 casts.
@@ -181,16 +201,8 @@ def prepare(model_id: str, suffix: str, upstream: dict) -> dict:
     for precision in ("fp32", "fp16"):
         encoder = ort.InferenceSession(str(source / precision / "encoder.onnx"), options, providers=["CPUExecutionProvider"])
         features = [encoder.run(None, {"image": image})[0] for image in images]
-        for record in (g for g in graphs if g["precision"] == precision):
+        for record in (g for g in graphs if g["precision"] == precision and g["execution"] == "portable"):
             original, published = originals[record["file"]], target / record["file"]
-            # Folding only the added constant Casts must recover every previous field.
-            a, b = fold_weight_casts(onnx.load(original)), fold_weight_casts(onnx.load(published))
-            assert a == b, (model_id, record["file"], "protobuf mismatch")
-            onnx.checker.check_model(str(published), full_check=True)
-            record["all_fields_and_tensor_bytes_exact_after_constant_cast_folding"] = True
-            if record["execution"] == "trt-fused-v1":
-                record["native_validation_required"] = True
-                continue
             feeds = {"image": images[0]} if record["role"] == "encoder" else {
                 "image0": images[0], "image1": images[1], "timestep": np.full((1, 1, 1, 1), 1/3, np.float32)}
             if record["role"] == "synthesis":
@@ -198,7 +210,6 @@ def prepare(model_id: str, suffix: str, upstream: dict) -> dict:
             expected = ort.InferenceSession(str(original), options, providers=["CPUExecutionProvider"]).run(None, feeds)[0]
             actual = ort.InferenceSession(str(published), options, providers=["CPUExecutionProvider"]).run(None, feeds)[0]
             np.testing.assert_array_equal(actual, expected)
-            record["all_fields_and_tensor_bytes_exact_after_constant_cast_folding"] = True
             record["ort_output_bit_exact"] = True
             record["ort_optimization_level"] = "basic-constant-folding-before-cpu-fp16-emulation"
     # Delete only obsolete generated full graphs after all new graphs have passed.

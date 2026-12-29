@@ -263,10 +263,8 @@ def main() -> None:
     parser.add_argument("--models", nargs="+", choices=["all", *read_models()], default=["all"], help="Official model IDs to verify; default: all four.")
     parser.add_argument("--directory", type=Path, default=PROJECT / "build/reference", help="Directory containing reference ONNX exports.")
     parser.add_argument("--full-size-device", help="Also compare official/adapter at 720p, 1080p, 1440p, 4K, odd and portrait sizes; e.g. cuda:0.")
-    parser.add_argument("--report", type=Path, default=PROJECT / "docs/evidence/m1-reference-validation.json", help="Validation JSON destination inside the project.")
+    parser.add_argument("--report", type=Path, help="Write validation JSON to this path; print it if omitted.")
     args = parser.parse_args()
-    if not args.report.resolve().is_relative_to(PROJECT):
-        parser.error("The report destination must stay within RIFE-SuperBoost.")
     torch.set_num_threads(4)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -283,19 +281,24 @@ def main() -> None:
               "models": [], "limitations": ["Synthetic numerical probes are not a hard-case or perceptual quality evaluation.",
               "Full-resolution device probes exercise PyTorch, not ONNX Runtime or TensorRT at those resolutions.",
               "Release alignment and backend support remain M3/M5/M6 decisions."]}
-    write_json(args.report, report)
+    if args.report:
+        write_json(args.report, report)
     try:
         with torch.inference_mode():
             for name in selected:
                 report["models"].append(verify_model(models[name], args.directory, args.full_size_device))
-                write_json(args.report, report)
+                if args.report:
+                    write_json(args.report, report)
         report["status"] = "passed"
     except Exception as error:
         report["status"] = "failed"
         report["error"] = f"{type(error).__name__}: {error}"
         raise
     finally:
-        write_json(args.report, report)
+        if args.report:
+            write_json(args.report, report)
+        else:
+            print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

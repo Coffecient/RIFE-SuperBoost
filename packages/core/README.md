@@ -4,7 +4,7 @@ VapourSynth RIFE interpolation with optional backends and individually installed
 models. An existing working VapourSynth environment is required.
 
 ```console
-python -m pip install --find-links dist --extra-index-url https://pypi.nvidia.com "RIFE-SuperBoost[tensorrt-cu13,model-425]==0.1.0.dev9"
+python -m pip install --find-links dist --extra-index-url https://pypi.nvidia.com "RIFE-SuperBoost[tensorrt-cu13,model-425]==0.1.0.dev10"
 ```
 
 This development snapshot is built locally; it has not been uploaded to PyPI.

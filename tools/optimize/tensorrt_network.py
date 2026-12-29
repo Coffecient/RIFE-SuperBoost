@@ -131,10 +131,12 @@ class FusedSynthesis(Synthesis):
     def __init__(self, reference, precision, storage):
         """Args:
             reference: Strictly checked official FP32 network.
-            precision: fp16 neural arithmetic with FP32 residuals, or fp32.
+            precision: fp16 with FP32 residuals, fp32, or coarse012 with a Half refinement tail.
             storage: RGB input/output storage, independent of feature precision.
         """
         super().__init__(reference, Passes(), mixed=precision == "fp16")
+        if precision == "coarse012":
+            self.use_coarse012()
         self.features = reference.encode.cnn3.out_channels
         self.storage_half = storage == "fp16"
 
@@ -146,11 +148,14 @@ class FusedSynthesis(Synthesis):
         """
         flow, raw, previous = a.new_zeros(1, 4, 1, 1, dtype=torch.float32), None, 1
         for index, (block, scale) in enumerate(zip(self.blocks, self.scales)):
+            if self.coarse012 and index == 3:
+                fa, fb = fa.half(), fb.half()
+            half = self.mixed or (self.coarse012 and index >= 3)
             if index == 0:
-                packed = StagePack.apply(a, b, fa, fb, time, scale, self.features, int(self.mixed))
+                packed = StagePack.apply(a, b, fa, fb, time, scale, self.features, int(half))
             else:
                 packed, flow = FlowWarpPack.apply(a, b, fa, fb, flow, raw, time, scale,
-                                                  previous, int(index == 1), self.features, int(self.mixed))
+                                                  previous, int(index == 1), self.features, int(half))
             if self.mixed:
                 hidden = block.conv0(packed).float()
                 for residual in block.convblock:
@@ -158,6 +163,8 @@ class FusedSynthesis(Synthesis):
                 raw = block.lastconv(hidden.half()).float()
             else:
                 raw = block.lastconv(block.convblock(block.conv0(packed)))
+                if half:
+                    raw = raw.float()
             previous = scale
         return WarpBlend.apply(a, b, flow, raw, int(self.storage_half))
 

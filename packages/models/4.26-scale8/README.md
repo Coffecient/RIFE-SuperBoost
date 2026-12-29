@@ -19,6 +19,6 @@ output = interpolate(rgb, model="4.26-scale8", backend="tensorrt-cu13", factor=2
 
 Install the corresponding local `rife-superboost-model-426-scale8` wheel,
 or select the core extra `model-426-scale8`. Requires RIFE-SuperBoost
-`0.1.0.dev9`, VapourSynth and a compatible inference backend.
+`0.1.0.dev10`, VapourSynth and a compatible inference backend.
 The wheel includes upstream attribution, pinned checkpoint identity and the
 explicit inference profile. Local development release; not uploaded to PyPI.

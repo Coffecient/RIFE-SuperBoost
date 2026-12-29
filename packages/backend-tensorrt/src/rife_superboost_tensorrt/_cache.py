@@ -16,6 +16,30 @@ from rife_superboost.models import Model, file_digest
 from ._progress import BuildFeedback
 
 
+def padded_size(width: int, height: int, alignment: int) -> tuple[int, int]:
+    """Use the same right/bottom padding for slot budgets and engine selection."""
+    return (width + alignment - 1) // alignment * alignment, (height + alignment - 1) // alignment * alignment
+
+
+def spatial_profile(width: int, height: int) -> dict[str, list[int]]:
+    """Choose deterministic MIN/OPT/MAX [W, H] for a 128-aligned frame.
+
+    Use one profile for common video sizes including cropped and ultrawide
+    sources. Do not let whichever clip opened first choose the OPT dimensions.
+    """
+    if any(d < 128 or d > 8192 or d % 128 for d in (width, height)):
+        raise ValueError("Expected padded dimensions in 128..8192, multiples of 128")
+    if width <= 3840 and height <= 2176:
+        return {"min": [128, 128], "opt": [2560, 1536], "max": [3840, 2176]}
+    if width <= 2176 and height <= 3840:
+        return {"min": [128, 128], "opt": [1536, 2560], "max": [2176, 3840]}
+
+    # Avoid building an 8192-square engine for every outlier. Each axis
+    # covers four adjacent padded sizes, with at most 384 pixels of headroom.
+    upper = [(d + 511) // 512 * 512 for d in (width, height)]
+    return {"min": [d - 384 for d in upper], "opt": [d - 128 for d in upper], "max": upper}
+
+
 def atomic_json(path: Path, value: dict) -> None:
     """Publish a complete JSON file using an atomic same-directory replacement.
 
@@ -70,7 +94,7 @@ def cache_valid(folder: Path, identity: dict) -> bool:
 
     Args:
         folder: One cache entry directory.
-        identity: Expected graph, native, hardware, precision, and shape identity.
+        identity: Expected graph, native, hardware, precision, and profile identity.
     """
     try:
         manifest = json.loads((folder / "engine.json").read_text(encoding="utf-8"))
@@ -103,45 +127,55 @@ def ensure_engine(native, model: Model, width: int, height: int, device: int, wo
     graph, digest = model.asset(role)
     if graph is None:
         raise EngineBuildError(f"The model has no prepared {role} graph")
+    # coarse012 changes only synthesis. Its encoder is the exact FP32 graph
+    # and can use the same checked engine, including the same build command.
+    precision = "fp32" if role == "encoder" and model.precision == "coarse012" else model.precision
     alignment = model.alignment
-    padded_width = (width + alignment - 1) // alignment * alignment
-    padded_height = (height + alignment - 1) // alignment * alignment
+    padded_width, padded_height = padded_size(width, height, alignment)
+    profile = spatial_profile(padded_width, padded_height)
+    min_w, min_h = profile["min"]
+    opt_w, opt_h = profile["opt"]
+    max_w, max_h = profile["max"]
     major, minor = info["compute_capability"]
-    resources = list(native.runtime_dir.glob("nvinfer_builder_resource_*_10.dll"))
     if not (native.runtime_dir / f"nvinfer_builder_resource_sm{major}{minor}_10.dll").is_file() and not (native.runtime_dir / "nvinfer_builder_resource_ptx_10.dll").is_file():
         raise EngineBuildError(f"Builder resource DLL for SM{major}{minor} is absent: {native.runtime_dir}")
     # Cache these immutable SDK hashes after their first use in this process.
     if not hasattr(native, "resource_identity"):
+        resources = native.runtime_dir.glob("nvinfer_builder_resource_*_10.dll")
         native.resource_identity = {path.name: file_digest(path) for path in sorted(resources)}
-    identity = {"cache_schema": 5, "model_id": model.model_id, "graph_sha256": digest, "role": role,
+    identity = {"cache_schema": 6, "model_id": model.model_id, "graph_sha256": digest, "role": role,
                 "variant_id": model.variant_id, "weight_family": model.weight_family, "quantization": model.quantization,
                 "external_data_sha256": sorted(digest for _, digest in model.external_data),
                 "encoding_channels": model.encoding_channels, "graph_contract": model.contract,
                 "padding": f"right-bottom-zero-{alignment}",
-                "shape": [1, 3, padded_height, padded_width], "native": native.identity,
+                "profile_wh": profile, "native": native.identity,
                 "builder_resources": native.resource_identity,
                 "device": {key: value for key, value in info.items() if key != "tensorrt_path"},
-                "build": {"precision": model.precision, "geometry": "fp32", "tf32": False, "workspace_mib": workspace,
+                "build": {"precision": precision, "geometry": "fp32", "tf32": False, "workspace_mib": workspace,
                           "optimization_level": 3, "aux_streams": 0,
                           "io_precision": model.io_precision, "feature_precision": model.feature_precision,
                           "execution": model.execution, "plugins": ["rsb-fusions-v1"] if model.execution == "trt-fused-v1" else []}}
     key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     folder = cache_dir.resolve() / "v1" / key
     folder.mkdir(parents=True, exist_ok=True)
-    hit = False
-    message = f"Model: {model.model_id} | {role} | {width}x{height} -> {padded_width}x{padded_height} | {model.precision}\nCache: {folder}"
+    message = (f"Model: {model.model_id} | {role} | {width}x{height} -> {padded_width}x{padded_height} | {precision}\n"
+               f"Profile MIN/OPT/MAX: {min_w}x{min_h} / {opt_w}x{opt_h} / {max_w}x{max_h}\nCache: {folder}")
     own_progress = progress is None
     progress = progress or BuildFeedback(native, folder, message, feedback in ("console", "window"), False)
     with (progress if own_progress else nullcontext(progress)):
-        if not cache_valid(folder, identity):
+        # An absent marker warrants feedback while waiting. Only the locked
+        # check decides reuse; don't read and hash both files twice on a hit.
+        waiting = not (folder / "engine.json").is_file()
+        if waiting:
             progress.begin(message)
         with build_lock(folder / "build.lock", timeout + 60):
-            if cache_valid(folder, identity):
-                hit = True
+            hit = cache_valid(folder, identity)
+            if hit:
                 if progress.active:
                     progress.begin(message, "Reusing the validated cached engine")
             else:
-                progress.begin(message)
+                if not waiting:
+                    progress.begin(message)
                 job = folder / ("job-" + uuid.uuid4().hex)
                 job.mkdir()
                 engine, timing = job / "model.engine", job / "timing.cache"
@@ -151,9 +185,11 @@ def ensure_engine(native, model: Model, width: int, height: int, device: int, wo
                     timing.write_bytes(previous_timing.read_bytes())
                 command = [str(native.builder), "--device", str(device), "--runtime-dir", str(native.runtime_dir),
                            "--onnx", str(graph), "--engine", str(engine), "--timing", str(timing),
-                           "--width", str(padded_width), "--height", str(padded_height), "--workspace-mib", str(workspace),
+                           "--width", str(opt_w), "--height", str(opt_h),
+                           "--min-width", str(min_w), "--min-height", str(min_h),
+                           "--max-width", str(max_w), "--max-height", str(max_h), "--workspace-mib", str(workspace),
                            "--alignment", str(alignment), "--role", role, "--channels", str(model.encoding_channels),
-                           "--precision", model.precision, "--io-precision", model.io_precision,
+                           "--precision", precision, "--io-precision", model.io_precision,
                            "--feature-precision", model.feature_precision]
                 atomic_json(job / "request.json", {"identity": identity, "command": command})
                 env = dict(os.environ)
@@ -169,7 +205,7 @@ def ensure_engine(native, model: Model, width: int, height: int, device: int, wo
                 except (OSError, subprocess.TimeoutExpired) as error:
                     raise EngineBuildError(f"Native builder could not complete: {error}; log={log}") from error
                 if result.returncode or not engine.is_file() or not timing.is_file():
-                    raise EngineBuildError(f"Native engine build failed with exit code {result.returncode}; precision={model.precision}; "
+                    raise EngineBuildError(f"Native engine build failed with exit code {result.returncode}; precision={precision}; "
                                            f"workspace_mib={workspace}; log={log}; NVIDIA directory={native.runtime_dir}")
                 try:
                     outcome = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
@@ -187,4 +223,5 @@ def ensure_engine(native, model: Model, width: int, height: int, device: int, wo
                 if not cache_valid(folder, identity):
                     raise EngineBuildError(f"Atomic engine publication failed validation: {folder}")
     return folder / "model.engine", {"cache_hit": hit, "folder": str(folder), "device": info,
-                                      "identity": identity, "manifest": str(folder / "engine.json")}
+                                      "identity": identity, "padded_wh": [padded_width, padded_height],
+                                      "manifest": str(folder / "engine.json")}

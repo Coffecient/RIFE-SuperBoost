@@ -107,6 +107,7 @@ class Synthesis(nn.Module):
         """
         super().__init__()
         self.scales, self.passes, self.mixed = reference.scales, passes, mixed
+        self.coarse012 = False
         self.blocks = nn.ModuleList(copy.deepcopy(getattr(reference, f"block{i}")) for i in range(5))
         if passes.dead:
             final = self.blocks[-1].lastconv[0]
@@ -123,6 +124,13 @@ class Synthesis(nn.Module):
                 if isinstance(module, (nn.Conv2d, nn.ConvTranspose2d)):
                     module.half()
 
+    def use_coarse012(self) -> None:
+        """Keep the original FP32 prefix; round entire refinement blocks, including beta."""
+        if self.mixed:
+            raise ValueError("coarse012 must start from FP32 weights")
+        self.coarse012 = True
+        self.blocks[3:].half()
+
     def forward(self, image0: Tensor, image1: Tensor, feature0: Tensor,
                 feature1: Tensor, timestep: Tensor) -> Tensor:
         """Args:
@@ -135,6 +143,10 @@ class Synthesis(nn.Module):
         source = torch.cat((torch.cat((image0, feature0), 1), torch.cat((image1, feature1), 1)), 0)
         flow, mask, state, previous = None, None, None, 1
         for index, (block, scale) in enumerate(zip(self.blocks, self.scales)):
+            if self.coarse012 and index == 3:
+                # Only the cached features are rounded. Sampling stays FP32.
+                source = torch.cat((torch.cat((image0, feature0.half().float()), 1),
+                                    torch.cat((image1, feature1.half().float()), 1)), 0)
             if flow is None:
                 current = [resize(v, 1.0 / scale) for v in (image0, image1, feature0, feature1)]
             else:
@@ -153,7 +165,7 @@ class Synthesis(nn.Module):
                                     resize(resize(state, previous), 1.0 / scale)))
                 current.append(resize(flow, 1.0 / scale) / scale)
             stage_input = torch.cat(current, 1)
-            if self.mixed:
+            if self.mixed or (self.coarse012 and index >= 3):
                 stage_input = stage_input.half()
             if self.mixed:
                 hidden = block.conv0(stage_input).float()
@@ -163,6 +175,8 @@ class Synthesis(nn.Module):
                 raw = block.lastconv(hidden.half()).float()
             else:
                 raw = block.lastconv(block.convblock(block.conv0(stage_input)))
+                if self.coarse012 and index >= 3:
+                    raw = raw.float()
             delta = resize(raw[:, :4], scale) * scale
             flow = delta if flow is None else flow + delta
             mask, state, previous = raw[:, 4:5], raw[:, 5:], scale

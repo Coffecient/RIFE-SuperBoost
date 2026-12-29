@@ -20,8 +20,17 @@ class PreparedBuild(build_py):
             entries = [data, data["variants"]["fp16"]]
             if data["layout"] == "split-shared-float-v2":
                 variants = data["backend_variants"]
-                if len(variants) != 4 or any(v["execution"] != "trt-fused-v1" for v in variants.values()):
+                expected = {f"trt-fused-{policy}-io-{storage}"
+                            for policy in ("fp32", "fp16", "coarse012") for storage in ("fp32", "fp16")}
+                if set(variants) != expected or any(v["execution"] != "trt-fused-v1" for v in variants.values()):
                     raise ValueError("Incomplete prepared TensorRT layout family")
+                for storage in ("fp16", "fp32"):
+                    entry = variants[f"trt-fused-coarse012-io-{storage}"]
+                    base = variants[f"trt-fused-fp32-io-{storage}"]
+                    if (entry["precision"] != "coarse012" or entry["feature_precision"] != "fp32"
+                            or entry["io_precision"] != storage
+                            or entry["cache_graphs"]["encoder"] != base["cache_graphs"]["encoder"]):
+                        raise ValueError("Invalid coarse012 layout or encoder")
                 entries.extend(variants.values())
             for entry in entries:
                 if "graph" in entry or set(entry["cache_graphs"]) != {"encoder", "synthesis"}:
