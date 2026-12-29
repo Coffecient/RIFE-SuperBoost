@@ -1,6 +1,6 @@
 # RIFE-SuperBoost
 
-> 同一张显卡，还能再快多少？
+> Same GPU. How much faster can we go?
 
 A RIFE-based video frame interpolation package for VapourSynth, accelerated by NVIDIA TensorRT.
 
