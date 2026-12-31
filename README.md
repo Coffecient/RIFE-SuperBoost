@@ -41,13 +41,15 @@ model directory instead of dev10's backend and model packages. The current
 VapourSynth adapter targets 2× RGBH on VS 82+. Keep dev10 for scripts that
 require RGBS, other integer factors, `skip_prop` or the 4.26 Large model.
 
-To reproduce the old implementation without switching this checkout:
+To reproduce the old implementation, create a separate worktree at the
+dev10 release commit. This also works in a clone without the
+`v0.1.0.dev10` tag:
 
 ```sh
-git worktree add --detach ../rsb-dev10 v0.1.0.dev10
+git worktree add --detach ../rsb-dev10 072ce0b
 ```
 
-The tag preserves source, not local weights, SDKs or cached engines. Keep those
+The commit preserves source, not local weights, SDKs or cached engines. Keep those
 with the original environment for exact comparisons.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY.md)
