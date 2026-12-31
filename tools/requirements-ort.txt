@@ -1,0 +1,7 @@
+# Separate development environment for export_ort.py and benchmark_ort.py.
+# Install torch first (--no-deps --index-url https://download.pytorch.org/whl/cu130).
+# Resolve this file from PyPI or its mirror; do not also install the CPU ORT wheel.
+torch==2.14.1+cu130
+numpy==2.5.4
+onnx==1.23.2
+onnxruntime-gpu==1.32.0

@@ -1,0 +1,2 @@
+# Keep upstream snapshots byte-identical to the hashes in models/manifest.json.
+/models/licenses/** text eol=lf

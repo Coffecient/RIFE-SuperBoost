@@ -1,3 +1,0 @@
-include README.md LICENSE
-recursive-include src/rife_superboost_tensorrt/_native *.dll *.exe *.json
-recursive-include src/rife_superboost_tensorrt/licenses *

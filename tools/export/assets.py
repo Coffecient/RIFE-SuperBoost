@@ -62,14 +62,15 @@ def read_prepared_models() -> dict[str, dict[str, Any]]:
     return models
 
 
-def verify_file(record: dict[str, Any]) -> Path:
-    """Resolve an asset under models/ and require its pinned size and digest.
+def verify_file(record: dict[str, Any], *, models_dir: Path = MODELS) -> Path:
+    """Resolve an asset under its model root and require its pinned size and digest.
 
     Args:
         record: Manifest entry with path, bytes, and sha256 fields.
+        models_dir: Read-only asset root, independent of the checked-in manifest.
     """
-    path = (MODELS / record["path"]).resolve()
-    if not path.is_relative_to(MODELS.resolve()):
+    path = (models_dir / record["path"]).resolve()
+    if not path.is_relative_to(models_dir.resolve()):
         raise ValueError(f"Asset path escapes models/: {record['path']}")
     if path.stat().st_size != record["bytes"] or sha256(path) != record["sha256"]:
         raise ValueError(f"Asset digest or size mismatch: {record['path']}")
@@ -87,13 +88,14 @@ def verify_assets(model: dict[str, Any]) -> dict[str, str]:
     return {record["path"]: sha256(verify_file(record)) for record in records}
 
 
-def load_checkpoint(model: dict[str, Any]) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+def load_checkpoint(model: dict[str, Any], *, models_dir: Path = MODELS) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
     """Load tensors and separate an exact schema of unused training parameters.
 
     Args:
         model: Verified official model identity. Every excluded key is reported.
+        models_dir: Root containing the pinned checkpoint's relative path.
     """
-    path = verify_file(model["checkpoint"])
+    path = verify_file(model["checkpoint"], models_dir=models_dir)
     raw = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(raw, dict) or not raw:
         raise ValueError("The checkpoint must be a nonempty tensor state dictionary.")
@@ -157,16 +159,17 @@ def training_only_shapes(encoding_channels: int) -> dict[str, tuple[int, ...]]:
     return shapes
 
 
-def build_reference(model: dict[str, Any]) -> tuple[ReferenceNet, dict[str, Any]]:
+def build_reference(model: dict[str, Any], *, models_dir: Path = MODELS) -> tuple[ReferenceNet, dict[str, Any]]:
     """Build a CPU FP32 reference with exact key, shape, and value matching.
 
     Args:
         model: Manifest entry selecting architecture and official stage scales.
+        models_dir: Optional read-only root for the original checkpoint.
     """
     profile = model["reference_profile"]
     network = ReferenceNet(profile["encoding_channels"], 24 if model["id"] == "4.25-lite" else 32,
                            profile["stage_scale_denominators"])
-    state, report = load_checkpoint(model)
+    state, report = load_checkpoint(model, models_dir=models_dir)
     network.load_state_dict(state, strict=True)
     for name, value in network.state_dict().items():
         if not torch.equal(value, state[name]):

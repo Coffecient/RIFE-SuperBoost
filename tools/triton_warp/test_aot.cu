@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Compare the precompiled Triton kernels to the production CUDA path. No TensorRT, Python or model required.
+// Compare the precompiled Triton kernels to the CUDA reference. No TensorRT, Python or model required.
 #include <cuda.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <random>
 #include <vector>
 
-#include "../../native/fusion.h"
+#include "reference/fusion.h"
 #include "kernel_info.h"
 
 namespace {
@@ -59,7 +60,33 @@ struct Buffer {
     }
 };
 
-void run(CUfunction kernel, cudaStream_t stream, int scale, int w, int h, float t, float displacement) {
+struct Kernels {
+    CUfunction hwc8;
+#ifdef RSB_CHECK_PLANAR
+    CUfunction planar;
+#endif
+};
+
+#ifdef RSB_CHECK_PLANAR
+void compare_planar(const Buffer& hwc8, const Buffer& planar, int pixels) {
+    // Compare the FP16 bit patterns, ignoring only the four padding lanes of each CUDA pixel.
+    std::vector<std::uint16_t> expected(32 * pixels), actual(28 * pixels);
+    check(cudaMemcpy(expected.data(), hwc8.ptr, hwc8.bytes, cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(actual.data(), planar.ptr, planar.bytes, cudaMemcpyDeviceToHost));
+    for (int c = 0; c < 28; ++c) {
+        for (int p = 0; p < pixels; ++p) {
+            const auto a = expected[p * 32 + c], b = actual[c * pixels + p];
+            if (a != b) {
+                std::fprintf(stderr, "NCHW channel %d pixel %d: CUDA %04x, Triton %04x\n",
+                             c, p, unsigned(a), unsigned(b));
+                std::exit(1);
+            }
+        }
+    }
+}
+#endif
+
+void run(const Kernels& kernels, cudaStream_t stream, int scale, int w, int h, float t, float displacement) {
     const int prev = 2 * scale, n = w * h, low = n / (prev * prev);
     std::printf("Scale %d, %dx%d, t=%.3f, displacement=%.1f\n", scale, w, h, t, displacement);
     std::minstd_rand rng(83);
@@ -86,21 +113,34 @@ void run(CUfunction kernel, cudaStream_t stream, int scale, int w, int h, float 
 
     // The pinned Triton ABI appends global/profile scratch pointers. Compilation checked both sizes are zero.
     void* scratch = nullptr;
-    void* params[]{&a.ptr, &b.ptr, &fa.ptr, &fb.ptr, &incoming.ptr, &raw.ptr, &time.ptr,
-                   &pack.ptr, &flow.ptr, &h, &w, &scratch, &scratch};
-    cudaGraph_t graph;
-    cudaGraphExec_t executable;
-    check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-    check(cuLaunchKernel(kernel, (w / scale + tile - 1) / tile, h / scale, 1, threads, 1, 1, sharedBytes[scale],
-                         stream, params, nullptr));
-    check(cudaStreamEndCapture(stream, &graph));
-    check(cudaGraphInstantiate(&executable, graph, 0));
-    check(cudaGraphLaunch(executable, stream));
-    check(cudaStreamSynchronize(stream));
-    check(cudaGraphExecDestroy(executable));
-    check(cudaGraphDestroy(graph));
+    auto replay = [&](CUfunction kernel, unsigned shared, Buffer& output) {
+        void* params[]{&a.ptr, &b.ptr, &fa.ptr, &fb.ptr, &incoming.ptr, &raw.ptr, &time.ptr,
+                       &output.ptr, &flow.ptr, &h, &w, &scratch, &scratch};
+        cudaGraph_t graph;
+        cudaGraphExec_t executable;
+        check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        check(cuLaunchKernel(kernel, (w / scale + tile - 1) / tile, h / scale, 1, threads, 1, 1, shared,
+                             stream, params, nullptr));
+        check(cudaStreamEndCapture(stream, &graph));
+        check(cudaGraphInstantiate(&executable, graph, 0));
+        check(cudaGraphLaunch(executable, stream));
+        check(cudaStreamSynchronize(stream));
+        check(cudaGraphExecDestroy(executable));
+        check(cudaGraphDestroy(graph));
+    };
+    replay(kernels.hwc8, sharedBytes[scale], pack);
     refFlow.compare(flow, "FP32 flow");
     refPack.compare(pack, "packed HWC8");
+#ifdef RSB_CHECK_PLANAR
+    const int pixels = n / (scale * scale);
+    Buffer planar(28 * pixels * sizeof(__half));
+    // Do not let the previous launch mask a missing flow store.
+    check(cudaMemsetAsync(flow.ptr, 0x55, flow.bytes, stream));
+    check(cudaMemsetAsync(planar.ptr, 0x55, planar.bytes, stream));
+    replay(kernels.planar, planarSharedBytes[scale], planar);
+    refFlow.compare(flow, "NCHW FP32 flow");
+    compare_planar(refPack, planar, pixels);
+#endif
 }
 }  // namespace
 
@@ -115,15 +155,26 @@ int main() {
     check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
     for (int s : {1, 2}) {
         CUmodule module;
-        CUfunction kernel;
+        Kernels kernels{};
         check(cuModuleLoad(&module, s == 1 ? "dense1.cubin" : "dense2.cubin"));
-        check(cuModuleGetFunction(&kernel, module, "dense"));
-        run(kernel, stream, s, 128, 128, .25f, 0.f);
-        run(kernel, stream, s, 132, 68, .75f, 512.f);
-        run(kernel, stream, s, 384, 256, .5f, 1.f);
-        run(kernel, stream, s, 640, 384, .5f, 12.f);
+        check(cuModuleGetFunction(&kernels.hwc8, module, "dense"));
+#ifdef RSB_CHECK_PLANAR
+        CUmodule planarModule;
+        check(cuModuleLoad(&planarModule, s == 1 ? "planar1.cubin" : "planar2.cubin"));
+        check(cuModuleGetFunction(&kernels.planar, planarModule, "dense"));
+#endif
+        run(kernels, stream, s, 128, 128, .25f, 0.f);
+        run(kernels, stream, s, 132, 68, .75f, 512.f);
+        run(kernels, stream, s, 384, 256, .5f, 1.f);
+        run(kernels, stream, s, 640, 384, .5f, 12.f);
+#ifdef RSB_CHECK_PLANAR
+        check(cuModuleUnload(planarModule));
+#endif
         check(cuModuleUnload(module));
     }
     check(cudaStreamDestroy(stream));
     std::puts("PASS: AOT graph replay matches CUDA bitwise for FP32 flow and packed HWC8.");
+#ifdef RSB_CHECK_PLANAR
+    std::puts("PASS: planar AOT graph replay matches CUDA bitwise for FP32 flow and 28-channel NCHW.");
+#endif
 }

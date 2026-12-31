@@ -17,18 +17,12 @@ __pycache__/
 *.timing.cache
 *.whl
 
-# Privately staged local native build outputs; source and notices are tracked.
+# 本机编译产物。
 *.dll
 *.exe
 /packages/*/build/
-/packages/models/*/build/
-/packages/models/*/src/*/assets/
 
-# Generated native binary identities belong with local build artifacts.
-/packages/backend-tensorrt/src/rife_superboost_tensorrt/_native/build-info.json
-
-# Private development note folder.
+# 本地开发笔记和私有配置。
 /.dev-notes/
-
-# Local SynthFilter preset with machine-specific paths. See examples/synthfilter.vpy.
+/.private/
 /examples/RIFE-4.25-Scale8-Coarse012.vpy

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Fused RGBH Warp 3 (4 -> 2) and Warp 4 (2 -> 1), four features per frame."""
+"""RGBH refinement stages, four features per frame, FP16 convolution inputs."""
 
 import triton
 import triton.language as tl
@@ -50,10 +50,11 @@ def store8(out, p, active, v, BLOCK: tl.constexpr):
 
 @triton.jit
 def dense(a, b, fa, fb, incoming, raw, time, packed, flow, h, w,
-          S: tl.constexpr, BLOCK: tl.constexpr):
-    tl.static_assert(S == 1 or S == 2)
-    PREV: tl.constexpr = 2 * S
-    N: tl.constexpr = S * S
+          PREV: tl.constexpr, S: tl.constexpr, BLOCK: tl.constexpr, PLANAR: tl.constexpr = False):
+    tl.static_assert((S == 1 and (PREV == 2 or PREV == 4)) or
+                     (S == 2 and PREV == 4) or (S == 4 and PREV == 8))
+    N: tl.constexpr = 1 if S == 1 else 4
+    OFFSET: tl.constexpr = 1 if S == 4 else 0
     x0 = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     y = tl.program_id(1)
     active = x0 < w // S
@@ -71,14 +72,20 @@ def dense(a, b, fa, fb, incoming, raw, time, packed, flow, h, w,
         sumx, sumy = zero, zero
         # Keep the four Warp 3 corners in a loop to bound register pressure.
         for k in tl.range(0, N, num_stages=1, loop_unroll_factor=1):
-            sx, sy = x * S + k % S, y * S + k // S
+            sx, sy = x * S + OFFSET + k % 2, y * S + OFFSET + k // 2
             q = sy * w + sx
-            motion = position((sx + 0.5) * (1.0 / PREV) - 0.5,
-                              (sy + 0.5) * (1.0 / PREV) - 0.5 + zero, rh, rw)
-            fx = tl.load(incoming + (2 * frame) * n + q) + sample(raw + (2 * frame) * rn, motion) * PREV
-            fy = tl.load(incoming + (2 * frame + 1) * n + q) + sample(raw + (2 * frame + 1) * rn, motion) * PREV
-            tl.store(flow + (2 * frame) * n + q, fx, active)
-            tl.store(flow + (2 * frame + 1) * n + q, fy, active)
+            if S == 4:
+                # The four centers do not cover the whole tile. Read the
+                # complete flow already produced by update_flow on this stream.
+                fx = tl.load(flow + (2 * frame) * n + q)
+                fy = tl.load(flow + (2 * frame + 1) * n + q)
+            else:
+                motion = position((sx + 0.5) * (1.0 / PREV) - 0.5,
+                                  (sy + 0.5) * (1.0 / PREV) - 0.5 + zero, rh, rw)
+                fx = tl.load(incoming + (2 * frame) * n + q) + sample(raw + (2 * frame) * rn, motion) * PREV
+                fy = tl.load(incoming + (2 * frame + 1) * n + q) + sample(raw + (2 * frame + 1) * rn, motion) * PREV
+                tl.store(flow + (2 * frame) * n + q, fx, active)
+                tl.store(flow + (2 * frame + 1) * n + q, fy, active)
             sumx = tl.fma(fx, 1.0 / N, sumx)
             sumy = tl.fma(fy, 1.0 / N, sumy)
             pos = position(shift(sx, fx, w), shift(sy, fy, h), h, w)
@@ -93,15 +100,20 @@ def dense(a, b, fa, fb, incoming, raw, time, packed, flow, h, w,
 
     # Each frame contributed [RGB, four features, x/y flow]. Reorder into the
     # model's [RGB pair, feature pair, t, mask + state, scaled flow, padding].
-    state = position((x + 0.5) * 0.5 - 0.5, (y + 0.5) * 0.5 - 0.5 + zero, rh, rw)
+    state = position((x + 0.5) * (S / PREV) - 0.5, (y + 0.5) * (S / PREV) - 0.5 + zero, rh, rw)
     inputs = (values[0], values[1], values[2], values[9], values[10], values[11],
               values[3], values[4], values[5], values[6],
               values[12], values[13], values[14], values[15], tl.load(time) + zero)
     for c in tl.static_range(9):
         inputs += (sample(raw + (4 + c) * rn, state),)
     inputs += (values[7], values[8], values[16], values[17], zero, zero, zero, zero)
-    for group in tl.static_range(4):
-        half = ()
-        for c in tl.static_range(8):
-            half += (inputs[8 * group + c].to(tl.float16),)
-        store8(packed + 8 * group, p, active, half, BLOCK)
+    if PLANAR:
+        # ORT's ordinary Conv input has no implicit vector padding.
+        for c in tl.static_range(28):
+            tl.store(packed + c * (n // (S * S)) + p, inputs[c].to(tl.float16), active)
+    else:
+        for group in tl.static_range(4):
+            half = ()
+            for c in tl.static_range(8):
+                half += (inputs[8 * group + c].to(tl.float16),)
+            store8(packed + 8 * group, p, active, half, BLOCK)
