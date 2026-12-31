@@ -1,8 +1,6 @@
 # Triton AOT warp kernels and optional ORT TensorRT bundles
 
-The standalone tests compare RGBH kernels against the [dev10 CUDA reference](reference/fusion.cu)
-without a model, TensorRT, PyTorch or private fixtures. Only the tests compile
-the reference. The [ORT runtime](../../packages/ort/README.zh-CN.md) can
+The [ORT runtime](../../packages/ort/README.zh-CN.md) can
 load the [full TensorRT bundle](#build-the-optional-runtime-bundle); neither
 standard ONNX nor the optional runtime bundle imports Triton at playback.
 
@@ -17,7 +15,6 @@ from the repository root:
 py -3.13 -m venv build/triton-compiler
 & ./build/triton-compiler/Scripts/python.exe -m pip install triton-windows==3.9.0.post30
 & ./build/triton-compiler/Scripts/python.exe -B tools/triton_warp/compile_aot.py --sm 89
-& ./tools/triton_warp/test-aot.ps1
 ~~~
 
 Choose the compute capability of the GPU under test, without a decimal point.
@@ -26,27 +23,19 @@ PTX and launch constants under `build/triton-warp`. Height and width are runtime
 arguments, not part of the specialization. To test a new compiler version,
 check the launch ABI as well as recompiling the kernels.
 
-The test builds [test_aot.cu](test_aot.cu) with the CUDA reference,
-loads the CUBINs using the CUDA Driver API and replays them through CUDA Graphs.
-It compares every byte of both the FP32 accumulated flow and FP16 HWC8 output,
-including padding. Cases cover zero, fractional and out-of-bounds motion, three
-timesteps, and partial row tiles. A mismatch or failed launch exits nonzero.
-The executable can also be rerun directly from the output folder without Python.
+## Dense kernel contract
 
-## Scope of the standalone dense test
-
-- The original dense test covers [dense.py](dense.py) at 2→1 and 4→2,
-  four features per frame and dense, non-initial flow updates. The full
-  [fusion test](test_fusion.cu) also covers Lite's 8→4 and 4→1 transitions.
+- [dense.py](dense.py) handles 2→1 and 4→2, four features per frame and
+  non-initial flow updates. The full bundle also handles Lite's 8→4 and 4→1.
 - Inputs are contiguous planar FP16 RGB and features, FP32 incoming flow,
   13-channel FP32 low-resolution state and a runtime FP32 scalar. All pointers
-  must be 16-byte aligned. As in the native plugin, both spatial dimensions
+  must be 16-byte aligned. Both spatial dimensions
   are bounded by 8192 and divisible by the previous scale.
 - Both scales preserve the normalized coordinate path and explicit FP32 FMA
   order. Automatic contraction is disabled. The split between explicit FMA
   and separate multiply/add is part of the numerical contract.
 - Only the kernel math is a candidate for reuse on other backends. The AOT
-  target, binary format, launcher and reference test here are NVIDIA-specific.
+  target, binary format and launcher here are NVIDIA-specific.
   No AMD or Intel compatibility is claimed.
 
 ## Optional ONNX Runtime experiment
@@ -65,10 +54,10 @@ foreach ($file in "onnxruntime_c_api.h", "onnxruntime_ep_c_api.h", "onnxruntime_
     Invoke-WebRequest "$url/$file" -OutFile "$include/$file" -ErrorAction Stop
 }
 & ./build/triton-compiler/Scripts/python.exe -B tools/triton_warp/compile_aot.py --sm 89 --planar
-& ./tools/triton_warp/test-aot.ps1 -OrtInclude $include
+& ./tools/triton_warp/build-ort.ps1 -OrtInclude $include
 ~~~
 
-This also tests the 28-channel NCHW writes against the native CUDA output.
+The DLL embeds both HWC8 and 28-channel NCHW kernels.
 Use the ORT development environment, not the compiler environment, for the
 following commands. Run [the portable exporter](../optimize/export_ort.py)
 first. [prepare_ort.py](prepare_ort.py) checks the exact M1 export hash before
@@ -157,12 +146,11 @@ To verify direct consumption, inspect the final layers from a cold build with
 The extended build uses the same two dense kernels and adds [coarse flow
 updates and sparse packing](coarse.py), plus [first-stage packing and final
 blending](ends.py). Compile the original `--planar` headers first. The extra
-headers, CUBINs, native test and extended DLL go under `build/triton-warp/m4`;
+headers, CUBINs and extended DLL go under `build/triton-warp/m4`;
 they do not replace the dense-only DLL.
 
 ~~~powershell
 & ./.venv/Scripts/python.exe -B tools/triton_warp/compile_aot.py --sm 89 --fusion
-& ./tools/triton_warp/test-fusion.ps1
 & ./tools/triton_warp/build-trt.ps1 -TensorRTRoot $sdk -Fusion
 & ./.venv/Scripts/python.exe -B tools/triton_warp/prepare_m4.py
 & ./.venv/Scripts/python.exe -B tools/benchmark_ort.py --mode device --specialize --provider tensorrt --trt-bin "$sdk/bin" --trt-cache $cache --model-dir build/ort/m4/models/full --trt-warp build/triton-warp/m4/rsb_trt_warp.dll
@@ -197,9 +185,7 @@ when parsing a legacy 4→2 or 2→1 node. The creator explicitly defaults to
 twice the requested scale for that two-field ABI. Lite never uses this
 default. The unchanged Scale8 nodes also work with the original full DLL.
 
-[test_fusion.cu](test_fusion.cu) compares each new operation against native
-CUDA, including partial tiles and large displacements. Whole-model comparisons
-must still check convolution precision, layout and visible output: rebuilding
+Whole-model comparisons should check convolution precision, layout and visible output: rebuilding
 an engine can change convolution tactics. These experimental ONNX files need
 the extended adapter; keep the original standard ONNX for other providers.
 
@@ -211,18 +197,25 @@ For example, from the repository root with a TensorRT 10 SDK at `$sdk`,
 using an isolated build root (avoid overwriting an existing Scale8 build):
 
 ~~~powershell
+$sdk = (Resolve-Path '.dep/tensorrt/cu13/TensorRT-10.16.1.11').Path
+$env:PATH = "$sdk/bin;$env:PATH"
 $aot = 'build/triton-warp/p0'
 python tools/triton_warp/compile_aot.py --output-root $aot --sm 89 --planar
 python tools/triton_warp/compile_aot.py --output-root $aot --sm 89 --fusion
-& ./tools/triton_warp/test-aot.ps1 -BuildRoot $aot -Planar
-& ./tools/triton_warp/test-fusion.ps1 -BuildRoot $aot
 & ./tools/triton_warp/build-trt.ps1 -BuildRoot $aot -Fusion -TensorRTRoot $sdk
 
 # Repeat for each desired model. Skip the first command if already exported.
 $model = '4.25-lite'
 python tools/optimize/export_ort.py --model $model --models-dir models
 python tools/triton_warp/prepare_m4.py --source "build/ort/$model" --runtime "build/ort/trt-fused/$model" --build-root $aot --sm 89
+python tools/check_ort_runtime.py "build/ort/$model" --backend tensorrt --acceleration "build/ort/trt-fused/$model"
 ~~~
+
+The [runtime check](../check_ort_runtime.py) compares the fused runtime with
+direct ORT session calls using the same TensorRT plans. For cross-backend
+comparisons, use the standard CUDA graph with the same inputs and timesteps.
+Different convolution tactics can change the output, so compare pixel errors
+as well as hashes.
 
 The target directory contains the same two graphs, license and `export.json`
 as `full`, plus `rsb_trt_warp.dll` and `plugin.json` (DLL SHA-256, SM,

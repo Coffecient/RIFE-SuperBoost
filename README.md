@@ -34,22 +34,16 @@ uses a separate bundle derived from the same graphs. See the
 [backend requirements](packages/ort/README.zh-CN.md#选择执行路径) and the optional
 [VapourSynth R83 GPU bridge](tools/ort_vs_gpu/README.zh-CN.md).
 
-## Migrating from dev10
+## Development
 
-ORT is the only runtime developed here. It uses `rife_superboost_ort` and a
-model directory instead of dev10's backend and model packages. The current
-VapourSynth adapter targets 2× RGBH on VS 82+. Keep dev10 for scripts that
-require RGBS, other integer factors, `skip_prop` or the 4.26 Large model.
+This checkout is self-contained. Keep the original model assets under
+`models/assets/` and the optional Windows TensorRT SDK under
+`.dep/tensorrt/cu13/TensorRT-10.16.1.11/`, or pass its location explicitly.
+No sibling checkout is required.
 
-To reproduce the old implementation, create a separate worktree at the
-dev10 release commit. This also works in a clone without the
-`v0.1.0.dev10` tag:
-
-```sh
-git worktree add --detach ../rsb-dev10 072ce0b
-```
-
-The commit preserves source, not local weights, SDKs or cached engines. Keep those
-with the original environment for exact comparisons.
+Use the standard ONNX pair as the baseline for new optimizations. Compare
+the same frames and timesteps, and use the [runtime check](tools/check_ort_runtime.py)
+to verify frame order and output against independent ORT session calls.
+Historical measurements are for context only.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY.md)
