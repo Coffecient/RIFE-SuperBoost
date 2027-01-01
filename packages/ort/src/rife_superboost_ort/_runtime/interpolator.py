@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, cast, overload
 
 import numpy as np
 
-from ._backend import DeviceBackend, create_backend
-from ._pixels import CudaPixels, HostPixels, validate, validate_stream
-from ._sessions import open_sessions
+from .backends.base import DeviceBackend, create_backend
+from .pixels import CudaPixels, HostPixels, validate, validate_stream
+from .sessions import open_sessions
 
 if TYPE_CHECKING:
     import torch
@@ -120,9 +120,12 @@ class Interpolator:
     """One fixed visible size, two ORT sessions and at most two uncollected requests."""
 
     def __init__(self, model_dir: str | Path, *, width: int, height: int, backend: str = "auto",
-                 acceleration: str | Path | None = None, cache_dir: str | Path | None = None):
+                 acceleration: str | Path | None = None, cache_dir: str | Path | None = None,
+                 amd_ep_library: str | Path | None = None, amd_device_id: int | None = None,
+                 amd_device_index: int | None = None):
         sessions = open_sessions(model_dir, width, height, backend=backend,
-                                 acceleration=acceleration, cache_dir=cache_dir)
+                                 acceleration=acceleration, cache_dir=cache_dir, amd_ep_library=amd_ep_library,
+                                 amd_device_id=amd_device_id, amd_device_index=amd_device_index)
         self.info = sessions.info
         self._shape = (3, height, width)
         self._slots: dict[Hashable, int] = {}  # oldest use first

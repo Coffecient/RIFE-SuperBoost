@@ -13,8 +13,8 @@ from unittest.mock import patch
 import onnxruntime as ort
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/ort/src"))
-from rife_superboost_ort._models import load_graphs
-from rife_superboost_ort._sessions import open_sessions
+from rife_superboost_ort._runtime.models import load_graphs
+from rife_superboost_ort._runtime.sessions import open_sessions
 
 
 def check_cpu(model_dir):

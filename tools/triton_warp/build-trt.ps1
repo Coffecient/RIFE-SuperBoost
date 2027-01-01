@@ -37,7 +37,7 @@ $outputPath = (New-Item -ItemType Directory -Force -Path $OutputDir).FullName
 Push-Location -LiteralPath $outputPath
 try {
     & cl.exe /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /LD /W4 @defines "/I$build" /external:W0 `
-        "/external:I$sdk/include" "/external:I$cuda/include" "$PSScriptRoot/trt_warp.cpp" `
+        "/external:I$sdk/include" "/external:I$cuda/include" "$PSScriptRoot/../../native/trt_warp/trt_warp.cpp" `
         "$sdk/lib/nvinfer_10.lib" "$cuda/lib/x64/cuda.lib" /Fe:rsb_trt_warp.dll /link /Brepro
     if ($LASTEXITCODE) { throw 'TensorRT warp plugin build failed.' }
 } finally {

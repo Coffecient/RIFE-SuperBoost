@@ -78,7 +78,10 @@ def _build(previous):
         chroma = first.props.get("_ChromaLocation")
         tagged = "AVSF_SourceFrameNb" in first.props
         probe = not globals().get("VpsFilterSourcePath") and "_AbsoluteTime" not in first.props and not tagged
-    if height > 1440:
+    # Negotiate the same dimensions for the probe and the live graph.
+    native_4k = (os.environ.get("RSB_ORT_NATIVE_4K") == "1"
+                 and clip.width <= 4096 and height <= 2160)
+    if height > 1440 and not native_4k:
         align = max(2, 1 << fmt.subsampling_w)
         width = max(32, round(clip.width * 1440 / height / align) * align)
         clip = vs.core.resize.Bicubic(clip, width=width, height=1440)
@@ -114,6 +117,7 @@ def _build(previous):
     if idle and not reuse:
         previous[1].close()
     _log("session", source=source, backend=backend, width=clip.width, height=clip.height,
+         native_4k=native_4k,
          format=fmt.name, reused=reuse, imports_ms=(perf_counter_ns() - started) / 1e6)
     engine = previous[1] if reuse else Interpolator(**settings)
     provider = engine.info.provider

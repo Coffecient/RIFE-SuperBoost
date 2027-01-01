@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, replace
 import hashlib
+from importlib.resources import files
 import json
 from pathlib import Path
 
@@ -76,6 +77,23 @@ SUPPORTED = {(spec.model_id, spec.precision): spec for spec in (
 )}
 FUSIONS = SCALE8.fusions  # Original Scale8 descriptor for existing tools.
 _FUSION_NAMES = frozenset(name for spec in SUPPORTED.values() for name in spec.fusions)
+
+
+def model_package(model_id: str) -> str:
+    if (model_id, "coarse012") not in SUPPORTED:
+        raise ValueError(f"Unsupported model: {model_id}")
+    return "rife_superboost_model_" + model_id.replace(".", "_").replace("-", "_")
+
+
+def installed_model(model_id: str = SCALE8.model_id) -> Path:
+    """Return the standard graph directory from an optional model wheel."""
+    module = model_package(model_id)
+    try:
+        return Path(str(files(module)))
+    except ModuleNotFoundError as exc:
+        raise FileNotFoundError(
+            f"Install the {module.replace('_', '-')} model wheel or pass a local model directory"
+        ) from exc
 
 
 def _fusion_counts(ops: dict) -> dict[str, int]:

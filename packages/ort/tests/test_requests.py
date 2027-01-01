@@ -151,7 +151,7 @@ class OfflineRequestTests(RequestContract, unittest.TestCase):
     def setUp(self):
         info = SimpleNamespace(padded_wh=(128, 128), variant="standard", execution="cpu")
         self.sessions = SimpleNamespace(encoder=ArraySession(), synthesis=ArraySession(), info=info, stream=None)
-        with patch("rife_superboost_ort._runtime.open_sessions", return_value=self.sessions):
+        with patch("rife_superboost_ort._runtime.interpolator.open_sessions", return_value=self.sessions):
             super().setUp()
 
     def reference(self, left, right, t):

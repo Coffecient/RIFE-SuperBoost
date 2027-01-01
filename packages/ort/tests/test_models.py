@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from rife_superboost_ort._models import SCALE8, SUPPORTED, load_graphs
-from rife_superboost_ort._sessions import CPU, CUDA, TRT, open_sessions
+from rife_superboost_ort._runtime.models import SCALE8, SUPPORTED, load_graphs
+from rife_superboost_ort._runtime.sessions import CPU, CUDA, TRT, open_sessions
 
 
 STANDARD = Path(__file__).resolve().parents[3] / "build/ort/4.25-scale8"
@@ -115,7 +115,7 @@ class ModelTests(unittest.TestCase):
                       patch("onnxruntime.__version__", "1.26.0"),
                       patch.dict(os.environ, NVIDIA_TF32_OVERRIDE="0"),
                       patch("ctypes.CDLL") as load_dll,
-                      patch("rife_superboost_ort._sessions._session") as create):
+                      patch("rife_superboost_ort._runtime.sessions._session") as create):
                     with self.assertRaisesRegex(RuntimeError, "not derived"):
                         open_sessions(other, 128, 128, backend="tensorrt", acceleration=self.m4)
                     create.assert_not_called()
@@ -156,7 +156,7 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_graphs(self.standard)
         with (patch.dict(SUPPORTED, {(spec.model_id, spec.precision): spec}),
-              patch("rife_superboost_ort._sessions._session")):
+              patch("rife_superboost_ort._runtime.sessions._session")):
             info = open_sessions(self.standard, 129, 35, backend="cpu").info
         self.assertEqual((info.model_id, info.precision, info.padded_wh), ("fixture", "test", (160, 64)))
 
@@ -165,7 +165,7 @@ class ModelTests(unittest.TestCase):
         torch = SimpleNamespace(cuda=SimpleNamespace(Stream=lambda device: stream))
         with (patch.dict("sys.modules", torch=torch),
               patch("onnxruntime.get_available_providers", return_value=[CPU, CUDA]),
-              patch("rife_superboost_ort._sessions._session") as create):
+              patch("rife_superboost_ort._runtime.sessions._session") as create):
             cpu = open_sessions(self.standard, 128, 128, backend="cpu")
             cuda = open_sessions(self.standard, 128, 128, backend="cuda")
         self.assertEqual(cpu.info.graphs, cuda.info.graphs)
@@ -178,7 +178,7 @@ class ModelTests(unittest.TestCase):
 
     def test_only_auto_can_fall_back(self):
         with (patch("onnxruntime.get_available_providers", return_value=[CPU]),
-              patch("rife_superboost_ort._sessions._session") as create):
+              patch("rife_superboost_ort._runtime.sessions._session") as create):
             for backend in ("cuda", "tensorrt", "m4"):
                 with self.subTest(backend=backend), self.assertRaises(RuntimeError):
                     open_sessions(self.standard, 128, 128, backend=backend, acceleration=self.m4)

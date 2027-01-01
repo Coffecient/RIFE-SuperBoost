@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsb-tensorrt-cu13"
+version = "0.1.0"
+description = "TensorRT operators and RIFE graphs for RIFE-SuperBoost"
+readme = { text = "TensorRT operators and RIFE graphs for RIFE-SuperBoost. See the [RIFE-SuperBoost installation guide](https://github.com/Coffecient/RIFE-SuperBoost#installation) for usage and backend requirements.", content-type = "text/markdown" }
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["rsb_tensorrt_cu13/LICENSE.Practical-RIFE", "LICENSE"]
+
+[project.urls]
+Repository = "https://github.com/Coffecient/RIFE-SuperBoost"
+
+[tool.setuptools]
+packages = ["rsb_tensorrt_cu13"]
+
+[tool.setuptools.package-data]
+rsb_tensorrt_cu13 = ["sm*/*.dll", "sm*/*.json", "sm*/*/*.onnx", "sm*/*/export.json", "LICENSE.Practical-RIFE"]

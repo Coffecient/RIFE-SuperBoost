@@ -34,6 +34,6 @@ vendored in this source tree.
 
 The [TensorRT 10.16.1.11 license snapshot](docs/licenses/TensorRT-10.16.1.11-LICENSE.txt)
 comes from NVIDIA's Windows `tensorrt-cu13-libs` wheel. The optional
-[TensorRT plugin](tools/triton_warp/trt_warp.cpp) uses the TensorRT and CUDA
+[TensorRT plugin](native/trt_warp/trt_warp.cpp) uses the TensorRT and CUDA
 driver APIs. NVIDIA SDKs and runtime libraries are supplied separately; the
 project's MIT license does not apply to them.

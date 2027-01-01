@@ -15,7 +15,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/optimize"))
 import export_ort
-from rife_superboost_ort._models import load_graphs
+from rife_superboost_ort._runtime.models import load_graphs
 from tools.triton_warp import prepare_m4, prepare_ort
 
 

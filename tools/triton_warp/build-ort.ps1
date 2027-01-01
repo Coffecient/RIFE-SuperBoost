@@ -23,7 +23,7 @@ Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-ar
 Push-Location -LiteralPath $build
 try {
     & cl.exe /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /LD /I. "/I$include" "/I$cuda/include" `
-        "$PSScriptRoot/ort_warp.cpp" "$cuda/lib/x64/cuda.lib" /Fe:rsb_ort_warp.dll
+        "$PSScriptRoot/../../native/ort_warp/ort_warp.cpp" "$cuda/lib/x64/cuda.lib" /Fe:rsb_ort_warp.dll
     if ($LASTEXITCODE) { throw 'ORT custom operator build failed.' }
 } finally {
     Pop-Location

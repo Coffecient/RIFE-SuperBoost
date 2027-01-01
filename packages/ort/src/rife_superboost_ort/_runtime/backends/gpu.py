@@ -7,8 +7,8 @@ import numpy as np
 import onnxruntime as ort
 import torch
 
-from ._backend import OrderedWorker
-from ._pixels import CudaPixels, copy_pixels
+from .base import OrderedWorker
+from ..pixels import CudaPixels, copy_pixels
 
 
 def _bind(session, feeds, output):

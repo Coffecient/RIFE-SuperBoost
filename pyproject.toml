@@ -1,0 +1,80 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsb"
+version = "0.1.0"
+description = "RIFE-SuperBoost video frame interpolation"
+readme = { text = "RIFE-SuperBoost interpolates video frames with RIFE and ONNX Runtime. Install the CPU backend and a model with `pip install \"rsb[basic,model-425s8]\"`. See the [installation guide](https://github.com/Coffecient/RIFE-SuperBoost#installation) for examples and backend requirements.", content-type = "text/markdown" }
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["rife-superboost-ort==0.1.0"]
+
+[project.urls]
+Repository = "https://github.com/Coffecient/RIFE-SuperBoost"
+
+# Each key below is an extra. Combine keys with commas, e.g. rsb[basic,opencv,model-425s8].
+[project.optional-dependencies]
+# Core + NumPy + CPU inference
+# Use the CPU EP in the shared ORT distribution on CUDA-capable platforms.
+# No CUDA libraries or PyTorch are needed for basic.
+basic = [
+    "onnxruntime-gpu>=1.26; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "onnxruntime>=1.26; (sys_platform != 'win32' or platform_machine != 'AMD64') and (sys_platform != 'linux' or platform_machine != 'x86_64')",
+]
+
+# Frontends. The PyAV adapter uses the application's av>=19.1 installation.
+opencv = ["opencv-python-headless>=4.13"]
+vapoursynth = ["VapourSynth>=82"]
+
+# Backends
+cuda13 = [
+    # The CUDA 13 PyTorch distribution supplies the CUDA and cuDNN runtime.
+    # Microsoft's ORT 1.26 CUDA extra still names obsolete NVIDIA packages.
+    "onnxruntime-gpu>=1.26",
+    "torch==2.14.1+cu130",
+]
+tensorrt-cu13 = [
+    "rsb[cuda13]==0.1.0",
+    "onnxruntime-gpu==1.26.0",
+    "rsb-tensorrt-cu13==0.1.0",
+    "tensorrt-cu13-libs==10.16.1.11",
+]
+migraphx = ["rsb[basic]==0.1.0", "onnxruntime-gpu>=1.32; sys_platform == 'win32'"]
+
+# Models
+model-425 = ["rife-superboost-model-4-25==0.1.0"]
+model-426 = ["rife-superboost-model-4-26==0.1.0"]
+model-425s8 = ["rife-superboost-model-4-25-scale8==0.1.0"]
+model-426s8 = ["rife-superboost-model-4-26-scale8==0.1.0"]
+model-425lite = ["rife-superboost-model-4-25-lite==0.1.0"]
+
+[tool.setuptools.packages.find]
+where = ["packages/rsb/src"]
+
+[tool.uv]
+conflicts = [
+    [{ extra = "migraphx" }, { extra = "tensorrt-cu13" }],
+]
+
+[tool.uv.sources]
+rife-superboost-ort = { path = "packages/ort" }
+torch = { index = "pytorch-cu130" }
+onnxruntime-gpu = { index = "ort-cu13", extra = "tensorrt-cu13" }
+tensorrt-cu13-libs = { index = "nvidia" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
+name = "ort-cu13"
+url = "https://pkgs.dev.azure.com/aiinfra/PublicPackages/_packaging/onnxruntime-cuda-13/pypi/simple/"
+explicit = true
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com/"
+explicit = true

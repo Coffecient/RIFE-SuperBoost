@@ -1,8 +1,14 @@
-# Triton AOT warp kernels and optional ORT TensorRT bundles
+# Triton AOT warp kernels and TensorRT backend builds
 
-The [ORT runtime](../../packages/ort/README.zh-CN.md) can
-load the [full TensorRT bundle](#build-the-optional-runtime-bundle); neither
-standard ONNX nor the optional runtime bundle imports Triton at playback.
+For RSB 0.1.0, [install `rsb[tensorrt-cu13,model-425s8]`](../../README.md#cuda-13-and-tensorrt)
+to use the Windows x64 backend on SM 89. The backend wheel includes the plugin
+and all five fused graph pairs. The model extra supplies the standard ONNX
+pair. Set `backend="tensorrt"` to select the matching graphs and plugin.
+Triton is needed only to compile the kernels, not for playback.
+
+The instructions below are for developers. To rebuild the backend, start with
+[the full runtime build](#build-the-optional-runtime-bundle); the other variants
+are experiments, not dependencies of the wheel.
 
 ## Windows x64
 
@@ -40,7 +46,7 @@ check the launch ABI as well as recompiling the kernels.
 
 ## Optional ONNX Runtime experiment
 
-The [CUDA custom op](ort_warp.cpp) uses the ORT API table and the CUDA Driver
+The [CUDA custom op](../../native/ort_warp/ort_warp.cpp) uses the ORT API table and the CUDA Driver
 API, not the TensorRT plugin API. It launches embedded CUBINs on the stream
 supplied by ORT. Use ORT GPU 1.26 or later and the **1.26** C/C++ headers for
 this build. Compile on Windows from the repository root, with the same Triton
@@ -104,7 +110,7 @@ direct loading changed the precision of a LeakyRelu coefficient.
 
 ### Optional TensorRT adapter
 
-[trt_warp.cpp](trt_warp.cpp) embeds both scales and both layouts in a TensorRT
+[trt_warp.cpp](../../native/trt_warp/trt_warp.cpp) embeds both scales and both layouts in a TensorRT
 10 V3 plugin. It does not create engines or own a TensorRT runtime. After
 compiling with `--planar`, point `$sdk` at a TensorRT 10.16.1.11 SDK and use
 an ORT GPU build with a compatible TRT EP. Set `$cache` to a dedicated cache
@@ -192,24 +198,43 @@ the extended adapter; keep the original standard ONNX for other providers.
 ### Build the optional runtime bundle
 
 Use `--runtime` **instead of** `--output` to write only the six-site model
-and its plugin. Build the DLL once per SM and reuse it for all five models.
-For example, from the repository root with a TensorRT 10 SDK at `$sdk`,
-using an isolated build root (avoid overwriting an existing Scale8 build):
+and its plugin. This directory is a build input, not a separate package to
+install. Build the DLL once per SM and reuse it for all five models.
+The Windows runtime uses TensorRT 10.16.1, CUDA-enabled PyTorch and
+[ORT GPU 1.26.0 for CUDA 13](https://pkgs.dev.azure.com/aiinfra/PublicPackages/_packaging/onnxruntime-cuda-13/pypi/simple/onnxruntime-gpu/).
+Run the compilation steps in the Triton environment, the export and packaging
+steps in the [export environment](../requirements-ort.txt), and the final check
+in the runtime environment. Set the environment variables in each shell.
+From the repository root, using SM 89 as an example:
 
 ~~~powershell
 $sdk = (Resolve-Path '.dep/tensorrt/cu13/TensorRT-10.16.1.11').Path
 $env:PATH = "$sdk/bin;$env:PATH"
+$env:NVIDIA_TF32_OVERRIDE = '0'
 $aot = 'build/triton-warp/p0'
 python tools/triton_warp/compile_aot.py --output-root $aot --sm 89 --planar
 python tools/triton_warp/compile_aot.py --output-root $aot --sm 89 --fusion
 & ./tools/triton_warp/build-trt.ps1 -BuildRoot $aot -Fusion -TensorRTRoot $sdk
 
-# Repeat for each desired model. Skip the first command if already exported.
-$model = '4.25-lite'
-python tools/optimize/export_ort.py --model $model --models-dir models
-python tools/triton_warp/prepare_m4.py --source "build/ort/$model" --runtime "build/ort/trt-fused/$model" --build-root $aot --sm 89
-python tools/check_ort_runtime.py "build/ort/$model" --backend tensorrt --acceleration "build/ort/trt-fused/$model"
+# For a single local override, use just the model you need.
+# For the backend wheel, prepare all five models.
+foreach ($model in '4.25-scale8', '4.26-scale8', '4.25', '4.26', '4.25-lite') {
+    $source = "build/ort/$model"
+    if (-not (Test-Path "$source/export.json")) {
+        python tools/optimize/export_ort.py --model $model --models-dir models
+    }
+    python tools/triton_warp/prepare_m4.py --source $source --runtime "build/ort/trt-fused/$model" --build-root $aot --sm 89
+}
+python tools/build_model_wheels.py --tensorrt build/ort/trt-fused
+
+# Check a local override before installing the wheel.
+python tools/check_ort_runtime.py build/ort/4.25-lite --backend tensorrt --acceleration build/ort/trt-fused/4.25-lite
 ~~~
+
+The [packager](../build_model_wheels.py) writes `rsb_tensorrt_cu13-0.1.0-py3-none-win_amd64.whl`
+to `dist/` by default. It checks each fused graph pair against its standard
+export and stores one DLL per SM. After installing the backend and a model,
+omit `--acceleration` to use the installed wheel.
 
 The [runtime check](../check_ort_runtime.py) compares the fused runtime with
 direct ORT session calls using the same TensorRT plans. For cross-backend
@@ -219,7 +244,7 @@ as well as hashes.
 
 The target directory contains the same two graphs, license and `export.json`
 as `full`, plus `rsb_trt_warp.dll` and `plugin.json` (DLL SHA-256, SM,
-`trt-fused`, TensorRT major 10 and the `multiscale` capability). The [runtime](../../packages/ort/README.zh-CN.md)
+`trt-fused`, TensorRT major 10 and the `multiscale` capability). The [runtime](../../docs/usage.zh-CN.md#选择执行路径)
 also accepts the original `m4-full` manifest. The default DLL is
 `build/triton-warp/m4/rsb_trt_warp.dll`; pass `--plugin PATH` for a custom
 `-OutputDir` and `--build-root` for the corresponding AOT inputs. The packager

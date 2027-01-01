@@ -7,7 +7,7 @@ from typing import TypeVar
 
 import numpy as np
 
-from ._runtime import Frame, Interpolator, Request
+from .._runtime import Frame, Interpolator, Request
 
 try:
     import cv2

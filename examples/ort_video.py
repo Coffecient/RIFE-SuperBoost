@@ -89,7 +89,14 @@ def main():
     parser.add_argument("--backend", choices=("auto", "cpu", "cuda", "tensorrt", "migraphx"), default="auto")
     parser.add_argument("--acceleration", type=Path)
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--amd-ep-library", type=Path, help="Trusted AMD EP library for --backend migraphx")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--amd-device-id", type=lambda value: int(value, 0), help="AMD PCI device ID, e.g. 0x1900")
+    device.add_argument("--amd-device-index", type=int, help="Zero-based index among this EP's AMD GPUs")
     args = parser.parse_args()
+    amd_options = (args.amd_ep_library, args.amd_device_id, args.amd_device_index)
+    if args.backend != "migraphx" and any(value is not None for value in amd_options):
+        parser.error("AMD options require --backend migraphx")
     if args.target.exists():
         parser.error("Choose a new output path")
     suffix = ".avi" if args.frontend == "opencv" else ".mp4"
@@ -99,8 +106,12 @@ def main():
     with ExitStack() as stack:
         w, h, interpolate, frames, write = stack.enter_context(open_video(args.source, args.target))
         rsb = stack.enter_context(Interpolator(args.model_dir, width=w, height=h, backend=args.backend,
-                                               acceleration=args.acceleration, cache_dir=args.cache_dir))
+                                               acceleration=args.acceleration, cache_dir=args.cache_dir,
+                                               amd_ep_library=args.amd_ep_library, amd_device_id=args.amd_device_id,
+                                               amd_device_index=args.amd_device_index))
         print(rsb.info.provider, rsb.info.fallback_reason or "")
+        if args.backend == "migraphx":
+            print(rsb.info.device_name, rsb.info.amd_ep_library)
         start = perf_counter()
         count = 0
         with closing(interpolate(rsb, frames, pipelined=args.pipelined)) as outputs:

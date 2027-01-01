@@ -7,7 +7,6 @@ from contextlib import ExitStack
 from dataclasses import asdict
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -22,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "packages/ort/src"), str(ROOT / "examples")]
 from ort_numpy import three_frames
 from rife_superboost_ort import Frame, Interpolator
-from rife_superboost_ort._sessions import open_sessions
+from rife_superboost_ort._runtime.sessions import open_sessions
 
 
 TARGETS = {
@@ -32,20 +31,6 @@ TARGETS = {
     "migraphx": ("standard", "migraphx",
                  "AMDGPUExecutionProvider" if sys.platform == "win32" else "MIGraphXExecutionProvider"),
 }
-
-
-def register_amd_ep(path, stack):
-    """Select a complete, trusted plugin distribution for this process only."""
-    library = path.resolve(strict=True)
-    provider = TARGETS["migraphx"][2]
-    if provider in ort.get_available_providers():
-        raise RuntimeError(f"{provider} already registered; use a fresh process to compare plugins")
-    if sys.platform == "win32":
-        stack.enter_context(os.add_dll_directory(str(library.parent)))
-    ort.register_execution_provider_library(provider, str(library))
-    if not any(ep.ep_name == provider and Path(ep.ep_metadata.get("library_path", "")).resolve() == library
-               for ep in ort.get_ep_devices()):
-        raise RuntimeError(f"No {provider} device from {library}")
 
 
 def compiled_programs(session, provider):
@@ -101,17 +86,17 @@ def reference(images, options):
     return info, expected
 
 
-def compare_cpu(results, expected):
-    """Loose RGBH smoke checks for cross-provider drift, not a quality guarantee."""
+def compare_pixels(results, expected, labels, reference):
+    """Loose RGBH smoke checks, not a quality guarantee."""
     metrics = {}
-    for name, pixels, target in zip(("AB@0.25", "AB@0.75", "BC@0.5"), results, expected, strict=True):
+    for name, pixels, target in zip(labels, results, expected, strict=True):
         if pixels.shape != target.shape or not np.isfinite(target).all():
-            raise ValueError(f"{name}: incompatible or non-finite CPU reference")
+            raise ValueError(f"{name}: incompatible or non-finite {reference} reference")
         delta = np.abs(np.subtract(pixels, target, dtype=np.float32))
         metrics[name] = dict(mae=float(delta.mean()), p99=float(np.percentile(delta, 99)),
                              max_abs=float(delta.max()))
         if not (metrics[name]["mae"] <= .001 and metrics[name]["p99"] <= .01 and metrics[name]["max_abs"] <= .25):
-            raise ValueError(f"{name}: excessive difference from CPU: {metrics[name]}")
+            raise ValueError(f"{name}: excessive difference from {reference}: {metrics[name]}")
     return metrics
 
 
@@ -139,22 +124,31 @@ def verify(rsb, images, expected):
 
     a, b = (Frame(("check", i), images[i]) for i in (0, 1))
     early, late = rsb.submit(a, b, .25), rsb.submit(a, b, .75)
+    # Check delivery against these exact requests, not a second GPU execution:
+    # some MIGraphX tactics vary in their last FP16 bit even on serial repeats.
+    if rsb.info.execution == "migraphx":
+        h, w = images.shape[-2:]
+        delivered = [rsb._backend._worker.result(req._slot)[0, :, :h, :w].copy() for req in (late, early)]
+    else:
+        delivered = [results[1], results[0]]
     reverse = late.result(), early.result()
     if rsb.stats.encodes != 3 or rsb.stats.syntheses != 5:
         raise RuntimeError(f"Unexpected work on repeated endpoints: {rsb.stats}")
     for i, pixels in enumerate((*results, *reverse)):
         if pixels.shape != images.shape[1:] or pixels.dtype != np.float16 or not np.isfinite(pixels).all():
             raise ValueError(f"Invalid RGBH result at index {i}")
-    for pixels, original in zip(reverse, (results[1], results[0]), strict=True):
+    for pixels, original in zip(reverse, delivered, strict=True):
         np.testing.assert_array_equal(pixels.view(np.uint16), original.view(np.uint16))
     report = dict(calls=calls, stats=asdict(stats), reverse_bitwise=True,
                   sha256=[hashlib.sha256(x).hexdigest() for x in results])
     if rsb.info.execution == "migraphx":
-        from rife_superboost_ort._migraphx import select_device
-
-        report["amd_ep_library"] = select_device().ep_metadata.get("library_path")
+        report["amd_ep_library"] = rsb.info.amd_ep_library
         report["amd_nodes"] = partitions
-        report["vs_cpu"] = compare_cpu(results, expected)
+        labels = ("AB@0.25", "AB@0.75", "BC@0.5")
+        report["vs_cpu"] = compare_pixels(results, expected, labels, "CPU")
+        report["repeat_vs_first"] = compare_pixels(reverse[::-1], results[:2], labels[:2], "first run")
+        report["repeat_bitwise"] = all(np.array_equal(a.view(np.uint16), b.view(np.uint16))
+                                       for a, b in zip(reverse[::-1], results[:2], strict=True))
         report["amd_programs"] = {
             role: compiled_programs(session, rsb.info.provider)
             for role, session in amd_sessions.items()
@@ -200,17 +194,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_dir", type=Path)
     parser.add_argument("--backend", choices=TARGETS, default="cpu")
-    parser.add_argument("--acceleration", type=Path, help="Trusted fused bundle for TensorRT")
+    parser.add_argument("--acceleration", type=Path, help="Override the installed TensorRT backend with a trusted local bundle")
     parser.add_argument("--amd-ep-library", type=Path, help="Register a trusted AMD plugin instead of auto-discovery")
+    selector = parser.add_mutually_exclusive_group()
+    selector.add_argument("--amd-device-id", type=lambda value: int(value, 0))
+    selector.add_argument("--amd-device-index", type=int)
     parser.add_argument("--cache-dir", type=Path, help="MIGraphX or TensorRT cache (temporary by default for TRT)")
     parser.add_argument("--frames", type=Path, help="RGBH [N,3,H,W] .npy; default: moving synthetic pattern")
     parser.add_argument("--runs", type=int, default=0, help="Timed pairs at each depth (0 disables timing)")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    if args.amd_ep_library and args.backend != "migraphx":
-        parser.error("--amd-ep-library requires --backend migraphx")
-    if (args.backend == "tensorrt") != (args.acceleration is not None):
-        parser.error("Use --acceleration with --backend tensorrt, and only with that backend")
+    if args.backend != "migraphx" and any(v is not None for v in
+                                           (args.amd_ep_library, args.amd_device_id, args.amd_device_index)):
+        parser.error("AMD options require --backend migraphx")
+    if args.backend != "tensorrt" and args.acceleration is not None:
+        parser.error("--acceleration requires --backend tensorrt")
     if args.runs < 0 or args.runs == 1:
         parser.error("--runs must be 0 or at least 2")
     images = frames(args.frames)
@@ -224,8 +222,8 @@ def main():
         # Compile MIGraphX only once, and compare its outputs with independent CPU inference.
         ref_options = dict(options, backend="cpu", cache_dir=None) if args.backend == "migraphx" else options
         info, expected = reference(images, ref_options)
-        if args.amd_ep_library:
-            register_amd_ep(args.amd_ep_library, stack)
+        options.update(amd_ep_library=args.amd_ep_library, amd_device_id=args.amd_device_id,
+                       amd_device_index=args.amd_device_index)
         begin = perf_counter()
         with Interpolator(**options) as rsb:
             initialized = perf_counter()

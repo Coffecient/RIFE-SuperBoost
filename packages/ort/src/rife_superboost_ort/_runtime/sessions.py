@@ -4,17 +4,23 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import onnxruntime as ort
+from .models import Graphs, load_graphs
 
-from ._models import Graphs, load_graphs
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 CPU = "CPUExecutionProvider"
 CUDA = "CUDAExecutionProvider"
 TRT = "TensorrtExecutionProvider"
+
+
+def _ort_version() -> str:
+    import onnxruntime as ort
+    return ort.__version__
 
 
 @dataclass(frozen=True)
@@ -26,10 +32,14 @@ class RuntimeInfo:
     execution_precision: str
     fallback_reason: str | None = None
     plugin_sha256: str | None = None
-    ort_version: str = ort.__version__
+    ort_version: str = field(default_factory=_ort_version)
     frame_dtype: str = "float16"
     feature_dtype: str = "float32"
     device_name: str | None = None
+    amd_ep_library: str | None = None
+    amd_device_id: int | None = None
+    amd_device_index: int | None = None
+    amd_driver_version: str | None = None
 
     @property
     def graph_variant(self) -> str:
@@ -59,6 +69,8 @@ class Sessions:
 
 
 def _session(graphs, role, padded_wh, providers, *, ep_device=None):
+    import onnxruntime as ort
+
     options = ort.SessionOptions()
     options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
     expected_ep = providers[0][0]
@@ -100,27 +112,33 @@ def _session(graphs, role, padded_wh, providers, *, ep_device=None):
     return run
 
 
-def _migraphx_sessions(standard, padded, cache_dir):
-    from ._migraphx import provider_options, select_device
+def _migraphx_sessions(standard, padded, cache_dir, library, device_id, device_index):
+    from .backends.migraphx import cache_root, driver_version, provider_options, select_device
 
-    device = select_device()
+    device, index = select_device(library, device_id, device_index)
+    driver = driver_version(device)
+    cache = cache_root(device, index, driver, cache_dir)
 
     def create(role):
-        config = provider_options(device, standard, role, padded, cache_dir)
+        config = provider_options(device, standard, role, padded, cache)
         return _session(standard, role, padded, [(device.ep_name, config)], ep_device=device)
 
     info = RuntimeInfo(standard, device.ep_name, "migraphx", padded,
                        "MIGraphX; standard graph types, not accumulator widths",
-                       device_name=device.device.metadata.get("Description") or f"AMD 0x{device.device.device_id:04x}")
+                       device_name=device.device.metadata.get("Description") or f"AMD 0x{device.device.device_id:04x}",
+                       amd_ep_library=device.ep_metadata.get("library_path"), amd_device_id=device.device.device_id,
+                       amd_device_index=index, amd_driver_version=driver)
     return Sessions(info, create("encoder"), create("synthesis"))
 
 
 def _cuda_sessions(standard, padded, *, fused, acceleration, cache_dir):
+    import onnxruntime as ort
+
     available = ort.get_available_providers()
     if CUDA not in available or (fused and TRT not in available):
         raise RuntimeError(f"Required {'TensorRT and CUDA EPs' if fused else 'CUDA EP'} unavailable")
     if fused:
-        from ._tensorrt import prepare_fusion
+        from .backends.tensorrt import prepare_fusion
         bundle = prepare_fusion(standard, padded, acceleration)
         graphs = bundle.graphs
     else:
@@ -148,19 +166,28 @@ def _cuda_sessions(standard, padded, *, fused, acceleration, cache_dir):
 
 
 def open_sessions(model_dir: str | Path, width: int, height: int, *, backend="auto",
-                  acceleration=None, cache_dir=None) -> Sessions:
+                  acceleration=None, cache_dir=None, amd_ep_library=None, amd_device_id=None,
+                  amd_device_index=None) -> Sessions:
     backend = {"standard": "cpu", "m4": "tensorrt"}.get(backend, backend)
     if backend not in ("auto", "cpu", "cuda", "tensorrt", "migraphx"):
         raise ValueError("backend must be auto, cpu, cuda, tensorrt or migraphx")
     if any(type(size) is not int or size <= 0 for size in (width, height)):
         raise ValueError("width and height must be positive integers")
+    if backend != "migraphx" and any(v is not None for v in (amd_ep_library, amd_device_id, amd_device_index)):
+        raise ValueError("AMD plugin and device options require backend='migraphx'")
+    try:
+        import onnxruntime as ort
+    except ModuleNotFoundError as exc:
+        if exc.name != "onnxruntime":
+            raise
+        raise ImportError("Install rsb[basic] for CPU inference or select a backend extra") from exc
     standard = load_graphs(model_dir)
     padded = standard.spec.padded_wh(width, height)
     reason = None
     if backend == "migraphx":
         if acceleration is not None:
             raise ValueError("MIGraphX uses the standard graphs, not a TensorRT acceleration bundle")
-        return _migraphx_sessions(standard, padded, cache_dir)
+        return _migraphx_sessions(standard, padded, cache_dir, amd_ep_library, amd_device_id, amd_device_index)
     if backend == "cuda":
         return _cuda_sessions(standard, padded, fused=False, acceleration=None, cache_dir=None)
     if backend == "tensorrt" or (backend == "auto" and acceleration is not None):

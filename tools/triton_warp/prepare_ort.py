@@ -16,7 +16,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "packages/ort/src"))
-from rife_superboost_ort._models import load_graphs
+from rife_superboost_ort._runtime.models import load_graphs
 
 SOURCE = ROOT / "build/ort/4.25-scale8"
 DEST = ROOT / "build/ort/m3/models"

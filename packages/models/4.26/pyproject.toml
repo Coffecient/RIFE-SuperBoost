@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rife-superboost-model-4-26"
+version = "0.1.0"
+description = "RIFE 4.26 standard ONNX graphs for RIFE-SuperBoost"
+readme = { text = "RIFE 4.26 standard ONNX graphs for RIFE-SuperBoost. See the [RIFE-SuperBoost installation guide](https://github.com/Coffecient/RIFE-SuperBoost#installation) for usage and backend requirements.", content-type = "text/markdown" }
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["rife_superboost_model_4_26/LICENSE.Practical-RIFE"]
+
+[project.urls]
+Repository = "https://github.com/Coffecient/RIFE-SuperBoost"
+
+[tool.setuptools]
+packages = ["rife_superboost_model_4_26"]
+
+[tool.setuptools.package-data]
+rife_superboost_model_4_26 = ["*.onnx", "export.json", "LICENSE.Practical-RIFE"]

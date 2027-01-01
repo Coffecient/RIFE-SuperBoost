@@ -1,7 +1,7 @@
 # R83 GPU 帧桥（Windows x64）
 
-[原生滤镜](bridge.cpp)把 VapourSynth R83 的 GPU RGBH 帧交给 [Python 适配器](../../packages/ort/src/rife_superboost_ort/vapoursynth_gpu.py)。
-[互操作层](interop.h)只使用 CUDA Driver API 和核心提供的 Vulkan API；不链接 Python、PyTorch、ORT、TensorRT 或 Vulkan 加载器。
+[原生滤镜](../../native/ort_vs_gpu/bridge.cpp)把 VapourSynth R83 的 GPU RGBH 帧交给 [Python 适配器](../../packages/ort/src/rife_superboost_ort/_video/vapoursynth_gpu.py)。
+[互操作层](../../native/ort_vs_gpu/interop.h)只使用 CUDA Driver API 和核心提供的 Vulkan API；不链接 Python、PyTorch、ORT、TensorRT 或 Vulkan 加载器。
 固定尺寸，输出 2N 帧。输入为 0/0 帧率时保留 0/0，帧上已有的有效时长减半。
 这是可选构建，不会替换 Host 入口或安装系统插件。
 
@@ -26,11 +26,16 @@ Expand-Archive -LiteralPath $zip -DestinationPath $dir
 & ./tools/ort_vs_gpu/build.ps1 -VulkanInclude "$dir/Vulkan-Headers-1.4.321/include"
 ~~~
 
+## 加载插件
+
+使用 RSB 0.1.0 时，先按[安装指南](../../README.zh-CN.md#cuda-13-和-tensorrt)安装 VapourSynth 和 CUDA 13 或 TensorRT 后端。R83 桥接 DLL 不在 PyPI 包中。可直接[下载 Windows x64 插件](https://github.com/Coffecient/RIFE-SuperBoost/releases/download/v0.1.0/rsb_vs_gpu-R83-win_x64.dll)，或按上面的步骤构建。
+在脚本中传入 DLL 的绝对路径。自行构建时，改用生成的 `rsb_vs_gpu.dll`。
+
 ~~~python
 import vapoursynth as vs
-from rife_superboost_ort.vapoursynth_gpu import interpolate_2x
+from rsb.vapoursynth_gpu import interpolate_2x
 
-vs.core.std.LoadPlugin(path="build/ort/m7-vs/rsb_vs_gpu.dll")
+vs.core.std.LoadPlugin(path=r"D:\Downloads\rsb_vs_gpu-R83-win_x64.dll")
 # gpu 是固定尺寸 GPU RGBH，rsb 是同尺寸 CUDA 或 TensorRT 执行实例。
 output = interpolate_2x(rsb, gpu)
 ~~~

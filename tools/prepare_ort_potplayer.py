@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Stage a private Windows PotPlayer + external SynthFilter host for the M6 ORT build."""
+"""Stage or launch a private Windows PotPlayer + external SynthFilter host."""
 
 import argparse
 from configparser import ConfigParser
@@ -14,7 +14,7 @@ from time import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packages/ort/src"))
-from rife_superboost_ort._models import SCALE8, SUPPORTED, load_graphs
+from rife_superboost_ort._runtime.models import SCALE8, SUPPORTED, load_graphs
 
 BASE = ROOT / "build/ort"
 OUT = BASE / "potplayer"
@@ -98,9 +98,13 @@ def stage_engines():
             shutil.copy2(src, dest)
 
 
-def environment(sdk, model=None):
+def environment(sdk, model=None, *, native_4k=False):
     # A staged M5.4 install keeps its original plugin and plans unless a
     # model is explicitly selected. New installs use the per-model bundles.
+    if native_4k:
+        if model not in (None, "4.25-lite"):
+            raise ValueError("Native 4K playback requires 4.25-lite")
+        model = "4.25-lite"
     model_id = SCALE8.model_id if model is None else model
     if (model_id, "coarse012") not in SUPPORTED:
         raise ValueError(f"Unsupported ORT model: {model_id}")
@@ -116,6 +120,7 @@ def environment(sdk, model=None):
                 PYTHONPATH=os.pathsep.join(map(str, (ORT, ROOT / "packages/ort/src"))),
                 PYTHONNOUSERSITE="1", NVIDIA_TF32_OVERRIDE="0", RSB_ORT_ROOT=str(ROOT),
                 RSB_ORT_BACKEND="tensorrt", RSB_ORT_MODEL_DIR=str(standard.directory),
+                RSB_ORT_NATIVE_4K="1" if native_4k else "0",
                 RSB_ORT_ACCELERATION=str(fused), RSB_ORT_CACHE_DIR=str(CACHE),
                 RSB_ORT_LOG=str(LOGS / "ort.jsonl"))
     env.pop("PYTHONHOME", None)
@@ -136,7 +141,7 @@ def warm_engines(env):
         f"entry = Path({str(SCRIPT)!r})\n"
         "exec(compile(entry.read_bytes(), str(entry), 'exec'))\n", encoding="utf-8")
     env = dict(env, RSB_ORT_LOG=str(LOGS / "warmup.jsonl"))
-    for height in (1080, 1440):
+    for height in ((2160,) if env["RSB_ORT_NATIVE_4K"] == "1" else (1080, 1440)):
         subprocess.run([str(VS / "vspipe.exe"), "-r", "1", "-a", f"height={height}",
                         str(script), "--"], env=env, cwd=HOST, check=True)
 
@@ -157,28 +162,43 @@ def prepare(args):
     warm_engines(variables)
     settings = dict(sdk=str(sdk), filter=ax, model=args.model)
     (OUT / "paths.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
-    launcher = OUT / "Start-ORT.cmd"
-    launcher.write_text(
-        '@echo off\nsetlocal\ncd /d "%~dp0..\\..\\.."\n'
-        '".venv\\Scripts\\python.exe" -E -B "tools\\prepare_ort_potplayer.py" --launch "%~f1"\n'
-        'if errorlevel 1 pause\n', encoding="ascii")
+    launcher = write_launchers()
     print(f"External SynthFilter: {ax}\nScript: {SCRIPT}\nStart: {launcher}\nLogs: {LOGS}")
 
 
-def launch(media, model=None):
+def write_launchers():
+    """Refresh drag-and-drop shortcuts without changing the staged default."""
+    require(OUT / "paths.json")
+    require(HOST / EXE)
+    shortcuts = {"Start-ORT": "", "Start-4.25-lite-4K": "--native-4k "}
+    for model, precision in SUPPORTED:
+        if precision == "coarse012":
+            shortcuts[f"Start-{model}"] = f"--model {model} "
+    for name, options in shortcuts.items():
+        (OUT / f"{name}.cmd").write_text(
+            '@echo off\nsetlocal\ncd /d "%~dp0..\\..\\.."\n'
+            f'".venv\\Scripts\\python.exe" -E -B "tools\\prepare_ort_potplayer.py" {options}--launch "%~f1"\n'
+            'if errorlevel 1 pause\n', encoding="ascii")
+    return OUT / "Start-ORT.cmd"
+
+
+def launch(media, model=None, *, native_4k=False):
     paths = json.loads((OUT / "paths.json").read_text(encoding="utf-8"))
     sdk = Path(paths["sdk"])
     require(Path(paths["filter"]))
     require(HOST / "vapoursynth_filter.ini")
     require(PROFILE / "vapoursynth/vapoursynth.toml")
-    env = environment(sdk, model if model is not None else paths.get("model"))
+    if model is None and not native_4k:
+        model = paths.get("model")
+    env = environment(sdk, model, native_4k=native_4k)
     args = [str(require(HOST / EXE))]
     if media:
         args.append(str(require(Path(media)).resolve()))
     args.append("/new")
     process = subprocess.Popen(args, cwd=HOST, env=env)
     with (LOGS / "launcher.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(dict(time=time(), pid=process.pid, script=str(SCRIPT), filter=paths["filter"])) + "\n")
+        stream.write(json.dumps(dict(time=time(), pid=process.pid, script=str(SCRIPT), filter=paths["filter"],
+                                     model_id=Path(env["RSB_ORT_MODEL_DIR"]).name, native_4k=native_4k)) + "\n")
 
 
 if __name__ == "__main__":
@@ -189,9 +209,17 @@ if __name__ == "__main__":
     parser.add_argument("--sdk", type=Path, default=DEFAULT_SDK, help="TensorRT SDK bin directory for staging")
     parser.add_argument("--model", choices=sorted(m for m, p in SUPPORTED if p == "coarse012"),
                         help="Stage this model, or override it for one --launch without changing the staged default")
-    parser.add_argument("--launch", nargs="?", const="", metavar="VIDEO", help="Open an already staged copy")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--launch", nargs="?", const="", metavar="VIDEO", help="Open an already staged copy")
+    actions.add_argument("--launchers-only", action="store_true", help="Refresh shortcuts for an existing copy")
+    parser.add_argument("--native-4k", action="store_true",
+                        help="Use 4.25-lite at source resolution up to 4096x2160 for this launch only")
     args = parser.parse_args()
-    if args.launch is None:
+    if args.native_4k and (args.launch is None or args.model not in (None, "4.25-lite")):
+        parser.error("--native-4k requires --launch and only supports 4.25-lite")
+    if args.launchers_only:
+        print(f"Launchers: {write_launchers().parent}")
+    elif args.launch is None:
         prepare(args)
     else:
-        launch(args.launch, args.model)
+        launch(args.launch, args.model, native_4k=args.native_4k)

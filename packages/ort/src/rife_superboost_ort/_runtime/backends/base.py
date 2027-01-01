@@ -4,8 +4,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol
 
-from ._pixels import CudaPixels, HostPixels
-from ._sessions import Sessions
+from ..pixels import CudaPixels, HostPixels
+from ..sessions import Sessions
 
 
 class OrderedBackend(Protocol):
@@ -79,12 +79,12 @@ class OrderedWorker:
 
 def create_backend(sessions: Sessions, shape: tuple[int, int, int], slots: int, depth: int) -> OrderedBackend:
     if sessions.info.execution == "cpu":
-        from ._host import HostBackend
+        from .host import HostBackend
         return HostBackend(sessions, shape, slots, depth)
     if sessions.info.execution == "migraphx":
-        from ._migraphx import MIGraphXBackend
+        from .migraphx import MIGraphXBackend
         return MIGraphXBackend(sessions, shape, slots, depth)
     if sessions.info.execution == "cuda":
-        from ._gpu import GpuBackend
+        from .gpu import GpuBackend
         return GpuBackend(sessions, shape, slots, depth)
     raise ValueError(f"Unsupported execution mode: {sessions.info.execution}")

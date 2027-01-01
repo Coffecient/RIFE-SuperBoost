@@ -3,8 +3,8 @@
 
 import numpy as np
 
-from ._backend import OrderedWorker
-from ._pixels import copy_pixels
+from .base import OrderedWorker
+from ..pixels import copy_pixels
 
 
 class HostBackend:

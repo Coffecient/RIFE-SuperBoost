@@ -4,18 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rife-superboost-ort"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Two-stage RIFE interpolation for ONNX Runtime"
+readme = { text = "Two-stage RIFE interpolation for ONNX Runtime. See the [RIFE-SuperBoost installation guide](https://github.com/Coffecient/RIFE-SuperBoost#installation) for usage and backend requirements.", content-type = "text/markdown" }
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["numpy>=1.26"]
+
+[project.urls]
+Repository = "https://github.com/Coffecient/RIFE-SuperBoost"
 
 # Select one ORT distribution; the CPU and GPU wheels share an import name.
 [project.optional-dependencies]
 cpu = ["onnxruntime>=1.26"]
 vapoursynth = ["VapourSynth>=82"]
 opencv = ["opencv-python-headless>=4.13"]
-pyav = ["av>=19.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

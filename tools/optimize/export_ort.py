@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools/export"), str(ROOT / "packages/ort/src")]
 from assets import MODELS, build_reference, read_prepared_models, sha256, write_json
 from network import Optimized
-from rife_superboost_ort._models import ModelSpec, SCALE8, SUPPORTED
+from rife_superboost_ort._runtime.models import ModelSpec, SCALE8, SUPPORTED
 
 MODEL = SCALE8.model_id
 FP32, FP16 = TensorProto.FLOAT, TensorProto.FLOAT16

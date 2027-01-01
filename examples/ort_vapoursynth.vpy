@@ -33,10 +33,17 @@ if globals().get("trace_path"):
         with trace_lock, trace_file.open("a", encoding="utf-8") as dst:
             dst.write(json.dumps(event) + "\n")
 
+
+def optional_int(name):
+    value = globals().get(name)
+    return int(value, 0) if isinstance(value, (str, bytes)) else value
+
+
 # The graph is lazy: keep the runtime alive until the host releases the script.
 rsb = Interpolator(globals().get("model_dir", default_model), width=rgb.width, height=rgb.height,
                    backend=globals().get("backend", "cpu"), acceleration=globals().get("acceleration"),
-                   cache_dir=globals().get("cache_dir"))
+                   cache_dir=globals().get("cache_dir"), amd_ep_library=globals().get("amd_ep_library"),
+                   amd_device_id=optional_int("amd_device_id"), amd_device_index=optional_int("amd_device_index"))
 out = interpolate_2x(rsb, rgb, source=globals().get("source"), trace=trace)
 if video is not None:
     out = core.resize.Bilinear(out, format=video.format.id, matrix_s="709", range_s="limited")

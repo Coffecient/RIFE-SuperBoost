@@ -11,8 +11,8 @@ import numpy as np
 import onnxruntime as ort
 
 from rife_superboost_ort import Frame, Interpolator
-from rife_superboost_ort import _migraphx as mgx
-from rife_superboost_ort._sessions import CPU, open_sessions
+from rife_superboost_ort._runtime.backends import migraphx as mgx
+from rife_superboost_ort._runtime.sessions import CPU, open_sessions
 
 
 def gpu(provider, *, discrete=False, vendor=0x1002):
@@ -28,7 +28,7 @@ class PluginTests(unittest.TestCase):
         self.graphs = SimpleNamespace(directory=self.root, encoder_sha256="a" * 64, synthesis_sha256="b" * 64,
                                       spec=Mock(), check_metadata=Mock())
         self.graphs.spec.padded_wh.return_value = (256, 128)
-        self.enterContext(patch("rife_superboost_ort._sessions.load_graphs", return_value=self.graphs))
+        self.enterContext(patch("rife_superboost_ort._runtime.sessions.load_graphs", return_value=self.graphs))
 
     def test_linux_plugin_and_already_registered_device(self):
         plugin = SimpleNamespace(get_ep_names=lambda: [mgx.MIGRAPHX],
@@ -39,8 +39,8 @@ class PluginTests(unittest.TestCase):
               patch.object(ort, "get_available_providers", side_effect=[[CPU], [CPU, mgx.MIGRAPHX]]),
               patch.object(ort, "register_execution_provider_library") as register,
               patch.object(ort, "get_ep_devices", return_value=[dev])):
-            self.assertIs(mgx.select_device(), dev)
-            self.assertIs(mgx.select_device(), dev)
+            self.assertEqual(mgx.select_device(), (dev, 0))
+            self.assertEqual(mgx.select_device(), (dev, 0))
             register.assert_called_once_with(mgx.MIGRAPHX, str(self.root / "libmigraphx-ep.so"))
             self.assertEqual(mgx.provider_options(dev, self.graphs, "encoder", (256, 128), None),
                              {"precompile_at_load": "0"})
@@ -50,16 +50,21 @@ class PluginTests(unittest.TestCase):
         other = gpu(mgx.AMDGPU, discrete=True, vendor=0x10DE)
         with (patch.object(mgx, "sys", SimpleNamespace(platform="win32")),
               patch.object(mgx, "_winml_library", return_value=self.root / "amdgpu-ep.dll"),
-              patch.object(ort, "get_available_providers", return_value=[CPU]),
+              patch.object(ort, "get_available_providers", side_effect=[[CPU]] + [[CPU, mgx.AMDGPU]] * 3),
               patch.object(ort, "register_execution_provider_library") as register,
               patch.object(ort, "get_ep_devices", return_value=[other, apu, card])):
-            self.assertIs(mgx.select_device(), card)
+            self.assertEqual(mgx.select_device(), (card, 1))
+            self.assertEqual(mgx.select_device(device_index=0), (apu, 0))
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                mgx.select_device(device_id=0x1900)
+            card.device.device_id = 0x744C
+            self.assertEqual(mgx.select_device(device_id=0x744C), (card, 1))
             register.assert_called_once_with(mgx.AMDGPU, str(self.root / "amdgpu-ep.dll"))
 
     def test_explicit_only_and_no_cpu_fallback(self):
         with (patch.object(ort, "get_available_providers", return_value=[CPU, mgx.MIGRAPHX, mgx.AMDGPU]),
               patch.object(ort, "get_ep_devices", return_value=[]) as devices,
-              patch("rife_superboost_ort._sessions._session") as create):
+              patch("rife_superboost_ort._runtime.sessions._session") as create):
             self.assertEqual(open_sessions(self.root, 160, 90).info.provider, CPU)
             with self.assertRaisesRegex(ValueError, "TensorRT"):
                 open_sessions(self.root, 160, 90, backend="migraphx", acceleration=self.root)
@@ -77,9 +82,13 @@ class PluginTests(unittest.TestCase):
 
     def test_cache_separates_graph_size_and_plugin(self):
         dev = gpu(mgx.AMDGPU)
+        library = self.root / "amdgpu-ep.dll"
+        library.touch()
+        dev.ep_metadata["library_path"] = str(library)
 
-        def cache(role="encoder", size=(256, 128)):
-            config = mgx.provider_options(dev, self.graphs, role, size, self.root)
+        def cache(role="encoder", size=(256, 128), driver="1", index=0):
+            root = mgx.cache_root(dev, index, driver, self.root)
+            config = mgx.provider_options(dev, self.graphs, role, size, root)
             self.assertEqual(config["profile"], "migraphx")
             path = Path(config["cache_dir"])
             self.assertTrue(path.is_dir() and path.is_relative_to(self.root.resolve()))
@@ -89,8 +98,15 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(first, cache())
         self.assertNotEqual(first, cache("synthesis"))
         self.assertNotEqual(first, cache(size=(128, 128)))
-        dev.ep_metadata["version"] = "2"
+        self.assertNotEqual(first, cache(driver="2"))
+        self.assertNotEqual(first, cache(index=1))
+        with self.assertRaisesRegex(RuntimeError, "driver"):
+            cache(driver=None)
+        library.write_bytes(b"updated")
         self.assertNotEqual(first, cache())
+        before_update = cache()
+        dev.ep_metadata["version"] = "2"
+        self.assertNotEqual(before_update, cache())
         second = cache()
         self.graphs.encoder_sha256 = "c" * 64
         self.assertNotEqual(second, cache())
@@ -117,7 +133,8 @@ class PluginTests(unittest.TestCase):
             run.get_outputs.return_value = []
             return run
 
-        with (patch.object(mgx, "select_device", return_value=dev),
+        with (patch.object(mgx, "select_device", return_value=(dev, 0)),
+              patch.object(mgx, "driver_version", return_value="1"),
               patch.object(ort, "SessionOptions", side_effect=Mock),
               patch.object(ort, "InferenceSession", side_effect=session)):
             profile, assigned = "migraphx", [mgx.AMDGPU]
@@ -148,7 +165,7 @@ class BindingTests(unittest.TestCase):
 
         sessions.synthesis.io_binding.side_effect = binding
         slots = [Mock() for _ in range(6)]
-        with (patch("rife_superboost_ort._runtime.open_sessions", return_value=sessions),
+        with (patch("rife_superboost_ort._runtime.interpolator.open_sessions", return_value=sessions),
               patch.object(ort.OrtValue, "ortvalue_from_shape_and_type", side_effect=slots) as allocate,
               Interpolator(".", width=201, height=99, backend="migraphx") as rsb):
             a, b, c = (Frame(i, np.full((3, 99, 201), i + 1, np.float16)) for i in range(3))

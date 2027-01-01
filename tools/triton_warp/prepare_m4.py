@@ -17,7 +17,7 @@ if __package__:
 else:
     from compile_aot import BUILD
     from prepare_ort import ROOT, SOURCE, derive, retain_live_paths, save_variant
-from rife_superboost_ort._models import SUPPORTED, load_graphs
+from rife_superboost_ort._runtime.models import SUPPORTED, load_graphs
 
 DLL = "rsb_trt_warp.dll"
 

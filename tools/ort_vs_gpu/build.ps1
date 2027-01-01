@@ -24,7 +24,7 @@ Push-Location -LiteralPath $build
 try {
     & cl.exe /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /LD /W4 /external:W0 `
         "/external:I$headers" "/external:I$vulkan" "/external:I$cuda/include" `
-        "$PSScriptRoot/bridge.cpp" "$cuda/lib/x64/cuda.lib" /Fe:rsb_vs_gpu.dll /link /Brepro
+        "$PSScriptRoot/../../native/ort_vs_gpu/bridge.cpp" "$cuda/lib/x64/cuda.lib" /Fe:rsb_vs_gpu.dll /link /Brepro
     if ($LASTEXITCODE) { throw 'R83 CUDA bridge build failed.' }
 } finally {
     Pop-Location
