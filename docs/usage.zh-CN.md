@@ -136,13 +136,18 @@ python tools/build_model_wheels.py --model 4.25-lite
 ### 构建发行包
 
 根目录的 [pyproject.toml](../pyproject.toml) 声明 `rsb` 和 extras。[核心](../packages/ort/pyproject.toml)、[模型](../packages/models/4.25-scale8/pyproject.toml)和 [TensorRT 后端](../packages/tensorrt-cu13/pyproject.toml)分别维护自己的发行配置。
-准备好五个标准模型和[对应的 TensorRT 导出](../tools/triton_warp/README.md#build-the-optional-runtime-bundle)后，在一个空的输出目录构建 0.1.0 的八个 wheel：
+0.1.1 只更新核心和 `rsb`。在仓库根目录执行：
 
 ```powershell
-python -m build --wheel --outdir dist/0.1.0 packages/ort
+python -m build --wheel --outdir dist/0.1.1 packages/ort
+python -m build --wheel --outdir dist/0.1.1 .
+```
+
+五个模型和 TensorRT 后端仍使用 0.1.0。需要重新构建这些包时，先准备好五个标准模型和[对应的 TensorRT 导出](../tools/triton_warp/README.md#build-the-optional-runtime-bundle)：
+
+```powershell
 python tools/build_model_wheels.py --output dist/0.1.0
 python tools/build_model_wheels.py --tensorrt build/ort/trt-fused --output dist/0.1.0
-python -m build --wheel --outdir dist/0.1.0 .
 ```
 
 后端构建会校验每个融合图的来源，每种 SM 只打包一次插件。当前构建只有 SM 89。发布时先提供核心、模型和后端 wheel，再提供 `rsb`。
@@ -213,7 +218,7 @@ torch.cuda.current_stream(0).wait_stream(consumer)
 - 设备收发要求实际执行为 CUDA，包括融合图。输入也可为三个独立平面的元组；像素须紧排、行距可不同。
   Host 和设备端点可混用。显式传入的流与所有张量都在 CUDA:0。普通 PyTorch 分配会记录上传流；
   外部显存所有者须保留到生产流越过回接的事件。**其他流**要先等待生产流才能改写或归还。
-- 借用视图可能带补边行距，不要修改或在退出后再读。异步工作须在块内排到消费流，或在退出前将其他
+- 借用视图可能带补边行距，退出时会失效。不要修改视图，需在块外使用时请在块内复制。异步工作须在块内排到消费流，或在退出前将其他
   使用流的完成依赖接回消费流。进入后请求即不再 pending，未退出的借用仍占一个槽。已归还的槽在满时
   按归还顺序等到可复用；关闭会等完已归还的工作。标准 CUDA EP 会先等有序工作线程发布就绪事件。
 - `request.result()` 仍可把设备输入的结果领到 Host。纯设备路径不分配运行时的锁页暂存帧。

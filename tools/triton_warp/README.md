@@ -1,6 +1,6 @@
 # Triton AOT warp kernels and TensorRT backend builds
 
-For RSB 0.1.0, [install `rsb[tensorrt-cu13,model-425s8]`](../../README.md#cuda-13-and-tensorrt)
+[Install `rsb[tensorrt-cu13,model-425s8]`](../../README.md#cuda-13-and-tensorrt)
 to use the Windows x64 backend on SM 89. The backend wheel includes the plugin
 and all five fused graph pairs. The model extra supplies the standard ONNX
 pair. Set `backend="tensorrt"` to select the matching graphs and plugin.

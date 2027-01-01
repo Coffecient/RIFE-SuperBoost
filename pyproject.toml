@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rsb"
-version = "0.1.0"
+version = "0.1.1"
 description = "RIFE-SuperBoost video frame interpolation"
 readme = { text = "RIFE-SuperBoost interpolates video frames with RIFE and ONNX Runtime. Install the CPU backend and a model with `pip install \"rsb[basic,model-425s8]\"`. See the [installation guide](https://github.com/Coffecient/RIFE-SuperBoost#installation) for examples and backend requirements.", content-type = "text/markdown" }
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = ["rife-superboost-ort==0.1.0"]
+dependencies = ["rife-superboost-ort==0.1.1"]
 
 [project.urls]
 Repository = "https://github.com/Coffecient/RIFE-SuperBoost"
@@ -36,12 +36,12 @@ cuda13 = [
     "torch==2.14.1+cu130",
 ]
 tensorrt-cu13 = [
-    "rsb[cuda13]==0.1.0",
+    "rsb[cuda13]==0.1.1",
     "onnxruntime-gpu==1.26.0",
     "rsb-tensorrt-cu13==0.1.0",
     "tensorrt-cu13-libs==10.16.1.11",
 ]
-migraphx = ["rsb[basic]==0.1.0", "onnxruntime-gpu>=1.32; sys_platform == 'win32'"]
+migraphx = ["rsb[basic]==0.1.1", "onnxruntime-gpu>=1.32; sys_platform == 'win32'"]
 
 # Models
 model-425 = ["rife-superboost-model-4-25==0.1.0"]

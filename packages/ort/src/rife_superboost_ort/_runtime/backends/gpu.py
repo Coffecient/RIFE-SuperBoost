@@ -59,7 +59,10 @@ class GpuBackend:
         self._computed = [torch.cuda.Event() for _ in range(depth)]
         self._consumed = [torch.cuda.Event() for _ in range(depth)]
         self._ready = torch.cuda.Event()
-        with torch.cuda.stream(self._compute):
+        # A new playback graph gets a new compute stream. Keep its fixed buffers
+        # out of the process-wide cache so closing the graph can return them.
+        pool = torch.cuda.MemPool()
+        with torch.cuda.use_mem_pool(pool, device=0), torch.cuda.stream(self._compute):
             rgb = dict(dtype=torch.float16, device="cuda:0")
             self._images = [torch.zeros((1, 3, ph, pw), **rgb) for _ in range(slots)]
             self._features = [torch.empty((1, 4, ph, pw), dtype=torch.float32, device="cuda:0")
@@ -69,6 +72,7 @@ class GpuBackend:
             self._enc_io = [_bind(self._encoder, {"image": image}, feature)
                             for image, feature in zip(self._images, self._features)]
             self._syn_io = {}
+        self._pool = pool
         self._compute.synchronize()  # finish initial zero padding before any upload
 
     @cached_property
@@ -136,7 +140,9 @@ class GpuBackend:
         if self._worker is not None:
             self._worker.result(slot)  # the worker must have recorded the event
         stream.wait_event(self._computed[slot])
-        return self._outputs[slot][0, :, :self._h, :self._w]
+        # The lease must be able to drop its storage without retaining a base
+        # tensor through the caller's `with ... as view` variable.
+        return self._outputs[slot][0, :, :self._h, :self._w].detach()
 
     def release(self, slot, stream):
         self._consumed[slot].record(stream)
@@ -165,3 +171,9 @@ class GpuBackend:
         # while both owners are still live, not in Python attribute teardown order.
         self._syn_io.clear()
         self._enc_io.clear()
+        # Drop the tensors before the pool. A device_result lease keeps this
+        # backend (and thus the pool) alive until its consumer has finished.
+        self._images.clear()
+        self._features.clear()
+        self._outputs.clear()
+        del self._time

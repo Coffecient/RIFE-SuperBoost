@@ -80,7 +80,7 @@ class Request:
 
     @contextmanager
     def device_result(self, stream: torch.cuda.Stream) -> Iterator[torch.Tensor]:
-        """Consume once on stream. Enqueue all reads in the block; never retain or mutate the view."""
+        """Consume once on stream. The read-only view is invalidated on block exit."""
         self._check()
         if self._owner.info.execution != "cuda":
             raise ValueError("Device results require CUDA execution")
@@ -100,7 +100,7 @@ class Request:
         finally:
             if self._owner._backend is None:
                 # A close inside the block drained the backend but not this consumer.
-                # The local backend reference still owns the storage.
+                # Keep the view and the backend's pool alive until the reads finish.
                 stream.synchronize()
             else:
                 try:
@@ -110,6 +110,8 @@ class Request:
                     self._owner.close()
                     raise
                 self._owner._returned.append(self._slot)
+            # End the borrow even if the caller's `as` variable stays in scope.
+            view.set_()
 
     def discard(self) -> None:
         self._check()

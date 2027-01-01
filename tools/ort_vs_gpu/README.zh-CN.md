@@ -28,7 +28,7 @@ Expand-Archive -LiteralPath $zip -DestinationPath $dir
 
 ## 加载插件
 
-使用 RSB 0.1.0 时，先按[安装指南](../../README.zh-CN.md#cuda-13-和-tensorrt)安装 VapourSynth 和 CUDA 13 或 TensorRT 后端。R83 桥接 DLL 不在 PyPI 包中。可直接[下载 Windows x64 插件](https://github.com/Coffecient/RIFE-SuperBoost/releases/download/v0.1.0/rsb_vs_gpu-R83-win_x64.dll)，或按上面的步骤构建。
+先按[安装指南](../../README.zh-CN.md#cuda-13-和-tensorrt)安装 VapourSynth 和 CUDA 13 或 TensorRT 后端。R83 桥接 DLL 不在 PyPI 包中。可直接[下载 Windows x64 插件](https://github.com/Coffecient/RIFE-SuperBoost/releases/download/v0.1.0/rsb_vs_gpu-R83-win_x64.dll)，或按上面的步骤构建。
 在脚本中传入 DLL 的绝对路径。自行构建时，改用生成的 `rsb_vs_gpu.dll`。
 
 ~~~python
